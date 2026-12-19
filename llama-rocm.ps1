@@ -1,0 +1,220 @@
+<#
+.SYNOPSIS
+    Installs ROCm 10.2.0 + PyTorch gfx1030 wheels (if needed), builds llama.cpp with HIP
+    for RX 6800 (gfx1030), and launches llama-server against your presets.ini.
+
+.USAGE
+    First run (create venv + install wheels + clone + build + start server):
+        .\run-rocm-llama.ps1
+
+    Subsequent server launches (skip wheel install & build):
+        .\run-rocm-llama.ps1 -SkipBuild
+
+    Force reinstall/verify wheels and rebuild latest llama.cpp:
+        .\run-rocm-llama.ps1 -InstallWheels -UpdateRepo
+#>
+
+[CmdletBinding()]
+param(
+    # === EDIT THESE PATHS TO MATCH YOUR MACHINE ===
+    [string]$BaseDir       = "E:\llama.cpp",
+    [string]$VenvPath      = "E:\rocm-venv",
+    [string]$PresetsFile   = "E:\llama.cpp\config\presets.ini",
+    [string]$ListenHost    = "127.0.0.1",
+    [int]   $Port          = 8080,
+
+    # === WORKFLOW TOGGLES ===
+    [switch]$InstallWheels,
+    [switch]$SkipBuild,
+    [switch]$UpdateRepo,
+    [switch]$CleanBuild,
+    [switch]$ListDevicesOnly
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoDir  = Join-Path $BaseDir "src"
+$BuildDir = Join-Path $BaseDir "build-rocm"
+
+function Ensure-RocmVenvAndWheels {
+    $venvPython = Join-Path $VenvPath "Scripts\python.exe"
+    $rocmSdkExe = Join-Path $VenvPath "Scripts\rocm-sdk.exe"
+
+    if (-not (Test-Path $venvPython)) {
+        Write-Host "[1/6] Creating Python venv at: $VenvPath" -ForegroundColor Cyan
+        $pyExe = Get-Command python -ErrorAction SilentlyContinue |
+            Where-Object { $_.Source -notlike "*\Microsoft\WindowsApps\*" } |
+            Select-Object -First 1
+
+        if ($pyExe) {
+            & $pyExe.Source -m venv $VenvPath
+        } elseif (Get-Command py -ErrorAction SilentlyContinue) {
+            & py -3.12 -m venv $VenvPath
+        } else {
+            throw "No usable Python interpreter found on PATH."
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create Python virtual environment." }
+    }
+
+    if ($InstallWheels -or (-not (Test-Path $rocmSdkExe))) {
+        Write-Host "[2/6] Installing ROCm 10.2.0 + PyTorch gfx1030 wheels..." -ForegroundColor Cyan
+        & $venvPython -m pip install --upgrade pip
+        if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
+
+        # Quote [...] specs so PowerShell does not treat brackets as glob wildcards.
+        # 'devel' is included alongside 'libraries' so rocm-sdk path --cmake works for CMake builds.
+        & $venvPython -m pip install `
+            --index-url https://stable.repo.amd.com/rocm/whl-next/ `
+            --extra-index-url https://pypi.org/simple `
+            "rocm[libraries,devel,device-gfx1030]==10.2.0" `
+            "torch[device-gfx1030]==2.15.0+rocm10.2.0" `
+            "torchvision[device-gfx1030]==0.29.2+rocm10.2.0"
+
+        if ($LASTEXITCODE -ne 0) { throw "ROCm / PyTorch wheel installation failed." }
+
+        Write-Host "Initializing ROCm devel links (rocm-sdk init)..." -ForegroundColor Cyan
+        & $rocmSdkExe init
+        if ($LASTEXITCODE -ne 0) { throw "rocm-sdk init failed." }
+    } else {
+        Write-Host "[1-2/6] Using existing ROCm venv at: $VenvPath" -ForegroundColor DarkCyan
+    }
+}
+
+function Import-VsDevEnv {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) {
+        throw "vswhere.exe not found. Install Visual Studio 2022/2026 Build Tools (Desktop development with C++)."
+    }
+
+    $vsInstall = & $vswhere -latest -products * `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath
+
+    if (-not $vsInstall) {
+        throw "No VS C++ x64 toolset found via vswhere."
+    }
+
+    $vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\vcvars64.bat"
+    if (-not (Test-Path $vcvars)) {
+        throw "vcvars64.bat not found at: $vcvars"
+    }
+
+    Write-Host "[4/6] Loading MSVC x64 environment from: $vsInstall" -ForegroundColor Cyan
+    cmd.exe /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+        if ($_ -match '^([^=]+)=(.*)$') {
+            [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], "Process")
+        }
+    }
+}
+
+function Initialize-RocmWheelEnv {
+    $rocmSdkExe = Join-Path $VenvPath "Scripts\rocm-sdk.exe"
+    if (-not (Test-Path $rocmSdkExe)) {
+        throw "rocm-sdk.exe not found at: $rocmSdkExe"
+    }
+
+    Write-Host "[3/6] Wiring rocm-sdk paths from: $VenvPath" -ForegroundColor Cyan
+    $env:VIRTUAL_ENV = $VenvPath
+    $env:PATH        = "$(Join-Path $VenvPath 'Scripts');$env:PATH"
+
+    $rocmRoot  = (& $rocmSdkExe path --root).Trim()
+    $cmakePath = (& $rocmSdkExe path --cmake).Trim()
+    $binPath   = (& $rocmSdkExe path --bin).Trim()
+
+    $llvmBin = if (Test-Path (Join-Path $rocmRoot "lib\llvm\bin\clang.exe")) {
+        Join-Path $rocmRoot "lib\llvm\bin"
+    } elseif (Test-Path (Join-Path $rocmRoot "llvm\bin\clang.exe")) {
+        Join-Path $rocmRoot "llvm\bin"
+    } else {
+        throw "Could not find clang.exe inside rocm-sdk root: $rocmRoot"
+    }
+
+    $env:HIP_PATH          = $rocmRoot
+    $env:HIP_PLATFORM      = "amd"
+    $env:HIPCXX            = (Join-Path $llvmBin "clang++.exe")
+    $env:CMAKE_PREFIX_PATH = "$cmakePath;$rocmRoot"
+    $env:PATH              = "$binPath;$llvmBin;$env:PATH"
+
+    return @{
+        Root    = $rocmRoot
+        LlvmBin = $llvmBin
+        BinPath = $binPath
+    }
+}
+
+# --- Main Flow ---
+Ensure-RocmVenvAndWheels
+$rocm = Initialize-RocmWheelEnv
+
+if (-not $SkipBuild) {
+    Import-VsDevEnv
+    $env:PATH = "$($rocm.BinPath);$($rocm.LlvmBin);$env:PATH"
+
+    Write-Host "[5/6] Preparing llama.cpp source in: $RepoDir" -ForegroundColor Cyan
+    if (-not (Test-Path (Join-Path $RepoDir ".git"))) {
+        git clone --depth 1 https://github.com/ggml-org/llama.cpp.git $RepoDir
+        if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
+    } elseif ($UpdateRepo) {
+        Push-Location $RepoDir
+        try {
+            git pull --ff-only
+            if ($LASTEXITCODE -ne 0) { throw "git pull failed." }
+        } finally {
+            Pop-Location
+        }
+    }
+
+    if ($CleanBuild -and (Test-Path $BuildDir)) {
+        Remove-Item -Recurse -Force $BuildDir
+    }
+
+    Write-Host "[6/6] Configuring & building llama.cpp (HIP gfx1030)..." -ForegroundColor Cyan
+    $clangC   = (Join-Path $rocm.LlvmBin "clang.exe") -replace '\\', '/'
+    $clangCxx = (Join-Path $rocm.LlvmBin "clang++.exe") -replace '\\', '/'
+
+    & cmake -S $RepoDir -B $BuildDir -G Ninja `
+        -DCMAKE_BUILD_TYPE=Release `
+        -DGGML_HIP=ON `
+        -DGGML_HIP_ROCWMMA_FATTN=OFF `
+        -DGPU_TARGETS=gfx1030 `
+        -DAMDGPU_TARGETS=gfx1030 `
+        -DCMAKE_C_COMPILER="$clangC" `
+        -DCMAKE_CXX_COMPILER="$clangCxx" `
+        -DGGML_BACKEND_DL=OFF `
+        -DGGML_NATIVE=ON `
+        -DLLAMA_CURL=OFF
+
+    if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
+
+    & cmake --build $BuildDir --config Release --target llama-server llama-bench
+    if ($LASTEXITCODE -ne 0) { throw "CMake build failed." }
+}
+$env:GGML_CUDA_DISABLE_GRAPHS = "1"
+$ServerExe = @(
+    (Join-Path $BuildDir "bin\llama-server.exe"),
+    (Join-Path $BuildDir "bin\Release\llama-server.exe")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if (-not $ServerExe) {
+    throw "llama-server.exe not found under $BuildDir\bin. Run without -SkipBuild first."
+}
+
+Write-Host "`nDetected devices ($ServerExe):" -ForegroundColor Cyan
+& $ServerExe --list-devices
+
+if ($ListDevicesOnly) {
+    exit 0
+}
+
+if (-not (Test-Path $PresetsFile)) {
+    throw "presets.ini not found at: $PresetsFile"
+}
+
+Write-Host "`nStarting llama-server (ROCm) with presets: $PresetsFile" -ForegroundColor Green
+Write-Host "Tip: If Qwen4 aborts on load under ROCm with moe-cache-mib=7680, test commenting out moe-cache-mib or using n-cpu-moe." -ForegroundColor Yellow
+
+& $ServerExe `
+    --models-preset $PresetsFile `
+    --models-max 1 `
+    --host $ListenHost `
+    --port $Port
