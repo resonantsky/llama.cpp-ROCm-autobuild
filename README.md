@@ -48,13 +48,20 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\llama-cpp-launcher.ps1
 ```
 
+Current curated catalog entries:
+
+1. `Qwen4-35B-A3B Uncensored (AD-Q4_K_M + mmproj)` — `39.5 GB`
+2. `Gemma-4-26B-A4B-IT QAT (UD-Q4_K_XL + MTP + mmproj)` — `15.8 GB`
+3. `Qwen3.6-35B-A3B MTP (UD-Q4_K_XL)` — `22.4 GB`
+4. `Nemotron-Labs-Cascade-3-30B-A3B (imatrix Q4_K_M)` — `19.7 GB`
+
 Choose one or more catalog entries, separated by commas, or press `S` (the
 default) to skip downloading and only synchronize presets for models already in
 the `models` directory.
 
-The script does not overwrite existing preset sections. If it finds a new
-preset, it saves `config\presets.ini.bak` before updating
-`config\presets.ini`.
+The script does not overwrite existing preset sections unless `-UpdatePresets`
+is passed. Whenever `config\presets.ini` is modified, it saves
+`config\presets.ini.bak` first.
 
 To use a custom base directory or port:
 
@@ -69,8 +76,9 @@ The launcher uses the repository folder and port `8080` by default. When you
 accept the launch prompt, it calls `llama-rocm.ps1` with `-SkipBuild` if
 `llama-server.exe` already exists; otherwise it performs the complete build.
 The ROCm script displays valid GFX targets from the wheel repository and
-requires you to enter the architecture matching your GPU. You can provide it
-up front using `-GpuTarget`, for example:
+requires you to enter the architecture matching your GPU (subsequent `-SkipBuild`
+runs automatically reuse the target saved in `rocm-venv\gpu-target.txt`). You
+can provide it up front using `-GpuTarget`, for example:
 
 ```powershell
 .\llama-cpp-launcher.ps1 -GpuTarget gfx1030
@@ -137,4 +145,3 @@ List detected devices without starting the server:
 
 You can combine these switches with the path parameters. `-SkipBuild` requires
 a previously built `llama-server.exe` under `build-rocm\bin`.
-

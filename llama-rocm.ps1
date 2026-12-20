@@ -42,21 +42,34 @@ $SupportedGpuTargets = @(
     "gfx908", "gfx90a", "gfx942", "gfx950"
 )
 
-if ([string]::IsNullOrWhiteSpace($GpuTarget)) {
-    Write-Host "Supported GFX targets from the AMD ROCm wheel repository:" -ForegroundColor Cyan
-    Write-Host ($SupportedGpuTargets -join ", ")
-    $GpuTarget = Read-Host "Enter your GPU architecture (for example, gfx1030)"
-}
-$GpuTarget = $GpuTarget.Trim().ToLowerInvariant()
-if ($SupportedGpuTargets -notcontains $GpuTarget) {
-    throw "Unsupported GFX target '$GpuTarget'. Choose one of: $($SupportedGpuTargets -join ', ')"
-}
-
 if (-not $PSBoundParameters.ContainsKey("VenvPath")) {
     $VenvPath = Join-Path $BaseDir "rocm-venv"
 }
 if (-not $PSBoundParameters.ContainsKey("PresetsFile")) {
     $PresetsFile = Join-Path $BaseDir "config\presets.ini"
+}
+
+$SavedTargetFile = Join-Path $VenvPath "gpu-target.txt"
+$SavedTarget = if (Test-Path $SavedTargetFile) { (Get-Content $SavedTargetFile -Raw).Trim().ToLowerInvariant() } else { "" }
+
+if ([string]::IsNullOrWhiteSpace($GpuTarget)) {
+    if ($SkipBuild -and -not [string]::IsNullOrWhiteSpace($SavedTarget)) {
+        $GpuTarget = $SavedTarget
+    } else {
+        Write-Host "Supported GFX targets from the AMD ROCm wheel repository:" -ForegroundColor Cyan
+        Write-Host ($SupportedGpuTargets -join ", ")
+        $prompt = if ($SavedTarget) {
+            "Enter your GPU architecture [Default: $SavedTarget]"
+        } else {
+            "Enter your GPU architecture (for example, gfx1030)"
+        }
+        $inputTarget = Read-Host $prompt
+        $GpuTarget = if ([string]::IsNullOrWhiteSpace($inputTarget) -and $SavedTarget) { $SavedTarget } else { $inputTarget }
+    }
+}
+$GpuTarget = $GpuTarget.Trim().ToLowerInvariant()
+if ($SupportedGpuTargets -notcontains $GpuTarget) {
+    throw "Unsupported GFX target '$GpuTarget'. Choose one of: $($SupportedGpuTargets -join ', ')"
 }
 
 $RepoDir  = Join-Path $BaseDir "src"
@@ -106,7 +119,7 @@ function Ensure-RocmVenvAndWheels {
         if ($LASTEXITCODE -ne 0) { throw "rocm-sdk init failed." }
         Set-Content -Path $gpuTargetFile -Value $GpuTarget -NoNewline
     } else {
-        Write-Host "[1-2/6] Using existing ROCm venv at: $VenvPath" -ForegroundColor DarkCyan
+        Write-Host "[1-2/6] Using existing ROCm venv at: $VenvPath ($GpuTarget)" -ForegroundColor DarkCyan
     }
 }
 
@@ -202,6 +215,7 @@ if (-not $SkipBuild) {
     $clangC   = (Join-Path $rocm.LlvmBin "clang.exe") -replace '\\', '/'
     $clangCxx = (Join-Path $rocm.LlvmBin "clang++.exe") -replace '\\', '/'
 
+    # GGML_HIP_ROCWMMA_FATTN stays OFF by default for universal RDNA2 (gfx1030) compatibility.
     & cmake -S $RepoDir -B $BuildDir -G Ninja `
         -DCMAKE_BUILD_TYPE=Release `
         -DGGML_HIP=ON `
@@ -219,7 +233,10 @@ if (-not $SkipBuild) {
     & cmake --build $BuildDir --config Release --target llama-server llama-bench
     if ($LASTEXITCODE -ne 0) { throw "CMake build failed." }
 }
+
+# Stabilizes Windows HIP execution (particularly on RDNA2 / gfx1030)
 $env:GGML_CUDA_DISABLE_GRAPHS = "1"
+
 $ServerExe = @(
     (Join-Path $BuildDir "bin\llama-server.exe"),
     (Join-Path $BuildDir "bin\Release\llama-server.exe")
@@ -240,8 +257,8 @@ if (-not (Test-Path $PresetsFile)) {
     throw "presets.ini not found at: $PresetsFile"
 }
 
-Write-Host "`nStarting llama-server (ROCm) with presets: $PresetsFile" -ForegroundColor Green
-Write-Host "Tip: If Qwen4 aborts on load under ROCm with moe-cache-mib=7680, test commenting out moe-cache-mib or using n-cpu-moe." -ForegroundColor Yellow
+Write-Host "`nStarting llama-server (ROCm $GpuTarget) with presets: $PresetsFile" -ForegroundColor Green
+Write-Host "Tip: If an older build lacks moe-cache-fit, run .\llama-rocm.ps1 -UpdateRepo or swap to static moe-cache-mib / n-cpu-moe." -ForegroundColor Yellow
 
 & $ServerExe `
     --models-preset $PresetsFile `
