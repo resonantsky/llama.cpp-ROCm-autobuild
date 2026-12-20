@@ -138,13 +138,3 @@ List detected devices without starting the server:
 You can combine these switches with the path parameters. `-SkipBuild` requires
 a previously built `llama-server.exe` under `build-rocm\bin`.
 
-## Troubleshooting
-
-- Run PowerShell from this repository so `.\llama-rocm.ps1` and
-  `.\llama-cpp-launcher.ps1` resolve correctly.
-- If a preset model cannot be found, use the launcher with choice `S` to
-  verify that the preset files exist under `models`.
-- If CMake cannot find Visual C++, install the Visual Studio C++ x64 toolset;
-  the build script locates it through `vswhere.exe`.
-- If Qwen4 fails to load under ROCm, test removing `moe-cache-mib=7680` from
-  the preset or switch to the preset's `n-cpu-moe` option.
