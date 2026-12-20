@@ -1,19 +1,23 @@
 <#
 .SYNOPSIS
-    Maintains the E:\llama.cpp folder layout, downloads curated RX 6800 (16GB) + 128GB RAM
+    Maintains the script folder layout, downloads curated RX 6800 (16GB) + 128GB RAM
     GGUF models (with mmproj/MTP files), appends missing sections to config\presets.ini,
     and optionally launches llama-rocm.ps1.
 #>
 
 [CmdletBinding()]
 param(
-    [string]$BaseDir    = "E:\llama.cpp",
-    [string]$RocmScript = "E:\llama.cpp\llama-rocm.ps1",
+    [string]$BaseDir    = $PSScriptRoot,
+    [string]$RocmScript,
     [int]   $Port       = 8080
 )
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+if (-not $PSBoundParameters.ContainsKey('RocmScript')) {
+    $RocmScript = Join-Path $BaseDir "llama-rocm.ps1"
+}
 
 function Write-Step($Msg) {
     Write-Host "`n============================================================" -ForegroundColor DarkCyan
@@ -42,7 +46,7 @@ function Download-FileWithResume {
 # ==============================================================================
 # PHASE 1: FOLDER PROVISIONING & ROCM RUNTIME CHECK
 # ==============================================================================
-Write-Step "Phase 1/3: Maintaining E:\llama.cpp Folder Structure"
+Write-Step "Phase 1/3: Maintaining Installation Folder Structure"
 
 $Dirs = @{
     Base   = $BaseDir

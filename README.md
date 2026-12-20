@@ -18,20 +18,23 @@ file. The build script is currently configured for the `gfx1030` architecture.
   workload
 - Internet access for Hugging Face and the ROCm/PyTorch wheel repositories
 
-The scripts expect the following default layout:
+By default, the scripts use the folder containing the cloned repository as the
+installation root:
 
 ```text
-E:\llama.cpp\
+<repository-folder>\
   llama-rocm.ps1
+  llama-cpp-launcher.ps1
   src\
   build-rocm\
+  rocm-venv\
   models\
   config\presets.ini
-E:\rocm-venv\
 ```
 
-Edit the default parameters in the scripts or pass overrides on the command
-line when using another location.
+The launcher and build script both default to this folder, so no drive-specific
+path edits are needed. The Python virtual environment is created in
+`rocm-venv` under the installation root.
 
 ## 1. Download models and create presets
 
@@ -63,8 +66,8 @@ To use a custom base directory or port:
   -Port 8080
 ```
 
-The launcher uses `E:\llama.cpp` and port `8080` by default. When you accept
-the launch prompt, it calls `llama-rocm.ps1` with `-SkipBuild` if
+The launcher uses the repository folder and port `8080` by default. When you
+accept the launch prompt, it calls `llama-rocm.ps1` with `-SkipBuild` if
 `llama-server.exe` already exists; otherwise it performs the complete build.
 
 ## 2. Build and start the server
@@ -75,7 +78,7 @@ Run the build script directly for a first-time setup:
 .\llama-rocm.ps1
 ```
 
-This creates `E:\rocm-venv` if needed, installs:
+This creates `rocm-venv` under the repository folder if needed, installs:
 
 - ROCm 10.2.0 gfx1030 libraries
 - PyTorch 2.15.0 for ROCm 10.2.0 gfx1030
@@ -83,7 +86,7 @@ This creates `E:\rocm-venv` if needed, installs:
 
 It also clones `llama.cpp`, configures a HIP build for gfx1030, builds
 `llama-server` and `llama-bench`, and starts the server using
-`E:\llama.cpp\config\presets.ini`.
+`config\presets.ini` under the repository folder.
 
 Example with custom paths and listen settings:
 

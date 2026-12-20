@@ -5,21 +5,20 @@
 
 .USAGE
     First run (create venv + install wheels + clone + build + start server):
-        .\run-rocm-llama.ps1
+        .\llama-rocm.ps1
 
     Subsequent server launches (skip wheel install & build):
-        .\run-rocm-llama.ps1 -SkipBuild
+        .\llama-rocm.ps1 -SkipBuild
 
     Force reinstall/verify wheels and rebuild latest llama.cpp:
-        .\run-rocm-llama.ps1 -InstallWheels -UpdateRepo
+        .\llama-rocm.ps1 -InstallWheels -UpdateRepo
 #>
 
 [CmdletBinding()]
 param(
-    # === EDIT THESE PATHS TO MATCH YOUR MACHINE ===
-    [string]$BaseDir       = "E:\llama.cpp",
-    [string]$VenvPath      = "E:\rocm-venv",
-    [string]$PresetsFile   = "E:\llama.cpp\config\presets.ini",
+    [string]$BaseDir       = $PSScriptRoot,
+    [string]$VenvPath,
+    [string]$PresetsFile,
     [string]$ListenHost    = "127.0.0.1",
     [int]   $Port          = 8080,
 
@@ -32,6 +31,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $PSBoundParameters.ContainsKey("VenvPath")) {
+    $VenvPath = Join-Path $BaseDir "rocm-venv"
+}
+if (-not $PSBoundParameters.ContainsKey("PresetsFile")) {
+    $PresetsFile = Join-Path $BaseDir "config\presets.ini"
+}
 
 $RepoDir  = Join-Path $BaseDir "src"
 $BuildDir = Join-Path $BaseDir "build-rocm"
