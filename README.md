@@ -2,15 +2,14 @@
 
 PowerShell scripts for building and launching `llama.cpp` on AMD GPUs, plus a
 launcher that downloads compatible GGUF models and maintains the server preset
-file. The build script is currently configured for the `gfx1030` architecture.
+file. The build script asks for the target architecture at run time.
 
 ## Requirements
 
 - Windows
-- AMD GPU with a ROCm-supported architecture. This script currently targets
-  `gfx1030` (the ROCm wheel repository provides the `device-gfx1030` entry);
-  identify your GPU's architecture before using it, and adjust the script's
-  `device-gfx1030` package selectors and `gfx1030` build targets if needed.
+- AMD GPU with an architecture supported by the [ROCm wheel repository](https://stable.repo.amd.com/rocm/whl-next/).
+  The build script asks for your GPU's GFX target and applies it to both wheel
+  selection and the llama.cpp build.
 - Python 3.12 available as `python` or `py`
 - Git
 - CMake and Ninja
@@ -69,6 +68,13 @@ To use a custom base directory or port:
 The launcher uses the repository folder and port `8080` by default. When you
 accept the launch prompt, it calls `llama-rocm.ps1` with `-SkipBuild` if
 `llama-server.exe` already exists; otherwise it performs the complete build.
+The ROCm script displays valid GFX targets from the wheel repository and
+requires you to enter the architecture matching your GPU. You can provide it
+up front using `-GpuTarget`, for example:
+
+```powershell
+.\llama-cpp-launcher.ps1 -GpuTarget gfx1030
+```
 
 ## 2. Build and start the server
 
@@ -78,14 +84,15 @@ Run the build script directly for a first-time setup:
 .\llama-rocm.ps1
 ```
 
-This creates `rocm-venv` under the repository folder if needed, installs:
+This creates `rocm-venv` under the repository folder if needed, installs ROCm
+and PyTorch wheels for the selected GFX target:
 
-- ROCm 10.2.0 gfx1030 libraries
-- PyTorch 2.15.0 for ROCm 10.2.0 gfx1030
-- torchvision 0.29.2 for ROCm 10.2.0 gfx1030
+- ROCm 10.2.0 libraries
+- PyTorch 2.15.0 for ROCm 10.2.0
+- torchvision 0.29.2 for ROCm 10.2.0
 
-It also clones `llama.cpp`, configures a HIP build for gfx1030, builds
-`llama-server` and `llama-bench`, and starts the server using
+It also clones `llama.cpp`, configures a HIP build for the selected GFX target,
+builds `llama-server` and `llama-bench`, and starts the server using
 `config\presets.ini` under the repository folder.
 
 Example with custom paths and listen settings:
@@ -95,6 +102,7 @@ Example with custom paths and listen settings:
   -BaseDir "D:\llama.cpp" `
   -VenvPath "D:\rocm-venv" `
   -PresetsFile "D:\llama.cpp\config\presets.ini" `
+  -GpuTarget gfx1030 `
   -ListenHost "127.0.0.1" `
   -Port 8080
 ```

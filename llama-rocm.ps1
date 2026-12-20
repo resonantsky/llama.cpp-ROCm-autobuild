@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Installs ROCm 10.2.0 + PyTorch gfx1030 wheels (if needed), builds llama.cpp with HIP
-    for RX 6800 (gfx1030), and launches llama-server against your presets.ini.
+    Installs ROCm 10.2.0 + PyTorch wheels for the selected GFX target (if needed),
+    builds llama.cpp with HIP for that target, and launches llama-server.
 
 .USAGE
     First run (create venv + install wheels + clone + build + start server):
@@ -19,6 +19,7 @@ param(
     [string]$BaseDir       = $PSScriptRoot,
     [string]$VenvPath,
     [string]$PresetsFile,
+    [string]$GpuTarget,
     [string]$ListenHost    = "127.0.0.1",
     [int]   $Port          = 8080,
 
@@ -31,6 +32,25 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+$SupportedGpuTargets = @(
+    "gfx1010", "gfx1011", "gfx1012",
+    "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036",
+    "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx110x",
+    "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx115x",
+    "gfx12-0", "gfx1200", "gfx1201", "gfx1250",
+    "gfx908", "gfx90a", "gfx942", "gfx950"
+)
+
+if ([string]::IsNullOrWhiteSpace($GpuTarget)) {
+    Write-Host "Supported GFX targets from the AMD ROCm wheel repository:" -ForegroundColor Cyan
+    Write-Host ($SupportedGpuTargets -join ", ")
+    $GpuTarget = Read-Host "Enter your GPU architecture (for example, gfx1030)"
+}
+$GpuTarget = $GpuTarget.Trim().ToLowerInvariant()
+if ($SupportedGpuTargets -notcontains $GpuTarget) {
+    throw "Unsupported GFX target '$GpuTarget'. Choose one of: $($SupportedGpuTargets -join ', ')"
+}
 
 if (-not $PSBoundParameters.ContainsKey("VenvPath")) {
     $VenvPath = Join-Path $BaseDir "rocm-venv"
@@ -45,6 +65,9 @@ $BuildDir = Join-Path $BaseDir "build-rocm"
 function Ensure-RocmVenvAndWheels {
     $venvPython = Join-Path $VenvPath "Scripts\python.exe"
     $rocmSdkExe = Join-Path $VenvPath "Scripts\rocm-sdk.exe"
+    $gpuTargetFile = Join-Path $VenvPath "gpu-target.txt"
+    $targetChanged = -not (Test-Path $gpuTargetFile) -or
+        ((Get-Content $gpuTargetFile -Raw).Trim() -ne $GpuTarget)
 
     if (-not (Test-Path $venvPython)) {
         Write-Host "[1/6] Creating Python venv at: $VenvPath" -ForegroundColor Cyan
@@ -62,8 +85,8 @@ function Ensure-RocmVenvAndWheels {
         if ($LASTEXITCODE -ne 0) { throw "Failed to create Python virtual environment." }
     }
 
-    if ($InstallWheels -or (-not (Test-Path $rocmSdkExe))) {
-        Write-Host "[2/6] Installing ROCm 10.2.0 + PyTorch gfx1030 wheels..." -ForegroundColor Cyan
+    if ($InstallWheels -or (-not (Test-Path $rocmSdkExe)) -or $targetChanged) {
+        Write-Host "[2/6] Installing ROCm 10.2.0 + PyTorch wheels for $GpuTarget..." -ForegroundColor Cyan
         & $venvPython -m pip install --upgrade pip
         if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
 
@@ -72,15 +95,16 @@ function Ensure-RocmVenvAndWheels {
         & $venvPython -m pip install `
             --index-url https://stable.repo.amd.com/rocm/whl-next/ `
             --extra-index-url https://pypi.org/simple `
-            "rocm[libraries,devel,device-gfx1030]==10.2.0" `
-            "torch[device-gfx1030]==2.15.0+rocm10.2.0" `
-            "torchvision[device-gfx1030]==0.29.2+rocm10.2.0"
+            "rocm[libraries,devel,device-$GpuTarget]==10.2.0" `
+            "torch[device-$GpuTarget]==2.15.0+rocm10.2.0" `
+            "torchvision[device-$GpuTarget]==0.29.2+rocm10.2.0"
 
         if ($LASTEXITCODE -ne 0) { throw "ROCm / PyTorch wheel installation failed." }
 
         Write-Host "Initializing ROCm devel links (rocm-sdk init)..." -ForegroundColor Cyan
         & $rocmSdkExe init
         if ($LASTEXITCODE -ne 0) { throw "rocm-sdk init failed." }
+        Set-Content -Path $gpuTargetFile -Value $GpuTarget -NoNewline
     } else {
         Write-Host "[1-2/6] Using existing ROCm venv at: $VenvPath" -ForegroundColor DarkCyan
     }
@@ -174,7 +198,7 @@ if (-not $SkipBuild) {
         Remove-Item -Recurse -Force $BuildDir
     }
 
-    Write-Host "[6/6] Configuring & building llama.cpp (HIP gfx1030)..." -ForegroundColor Cyan
+    Write-Host "[6/6] Configuring & building llama.cpp (HIP $GpuTarget)..." -ForegroundColor Cyan
     $clangC   = (Join-Path $rocm.LlvmBin "clang.exe") -replace '\\', '/'
     $clangCxx = (Join-Path $rocm.LlvmBin "clang++.exe") -replace '\\', '/'
 
@@ -182,8 +206,8 @@ if (-not $SkipBuild) {
         -DCMAKE_BUILD_TYPE=Release `
         -DGGML_HIP=ON `
         -DGGML_HIP_ROCWMMA_FATTN=OFF `
-        -DGPU_TARGETS=gfx1030 `
-        -DAMDGPU_TARGETS=gfx1030 `
+        "-DGPU_TARGETS=$GpuTarget" `
+        "-DAMDGPU_TARGETS=$GpuTarget" `
         -DCMAKE_C_COMPILER="$clangC" `
         -DCMAKE_CXX_COMPILER="$clangCxx" `
         -DGGML_BACKEND_DL=OFF `

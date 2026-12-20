@@ -1,14 +1,15 @@
 <#
 .SYNOPSIS
-    Maintains the script folder layout, downloads curated RX 6800 (16GB) + 128GB RAM
-    GGUF models (with mmproj/MTP files), appends missing sections to config\presets.ini,
-    and optionally launches llama-rocm.ps1.
+    Maintains the script folder layout, downloads curated GGUF models with
+    companion mmproj/MTP files, updates config\presets.ini, and optionally
+    launches llama-rocm.ps1.
 #>
 
 [CmdletBinding()]
 param(
     [string]$BaseDir    = $PSScriptRoot,
     [string]$RocmScript,
+    [string]$GpuTarget,
     [int]   $Port       = 8080
 )
 
@@ -76,7 +77,7 @@ Write-Host "ROCm binary : $(if ($HasRocmBuild) { 'Built (build-rocm\bin\llama-se
 # ==============================================================================
 # PHASE 2: MODEL CATALOG & DOWNLOAD (WITH COMPANION MMPROJ / MTP FILES)
 # ==============================================================================
-Write-Step "Phase 2/3: Choose Models to Download (RX 6800 16GB ROCm + 128GB RAM)"
+Write-Step "Phase 2/3: Choose Models to Download"
 
 $ModelCatalog = @(
     [PSCustomObject]@{
@@ -140,7 +141,7 @@ $ModelCatalog = @(
         Name        = "Gemma-4-26B-A4B-IT QAT (UD-Q4_K_XL + MTP + mmproj)"
         PresetId    = "gemma-4-26b-a4b-qat"
         SizeGB      = 15.8
-        Tier        = "Fastest all-rounder | Fits nearly all in 16GB VRAM + MTP + vision"
+        Tier        = "Fast all-rounder | MTP + vision"
         Files       = @(
             @{ FileName = "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"; Url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf" }
             @{ FileName = "mtp-gemma-4-26B-A4B-it.gguf";            Url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf" }
@@ -310,11 +311,17 @@ if ($addedCount -gt 0 -or (-not (Test-Path $PresetFile))) {
 if (Test-Path $RocmScript) {
     $launchNow = Read-Host "`nLaunch llama-rocm.ps1 now? (Y/n)"
     if ([string]::IsNullOrWhiteSpace($launchNow) -or $launchNow -match '^[Yy]') {
-        if ($HasRocmBuild) {
-            & $RocmScript -SkipBuild -PresetsFile $PresetFile -Port $Port
-        } else {
-            & $RocmScript -PresetsFile $PresetFile -Port $Port
+        $launchArgs = @{
+            PresetsFile = $PresetFile
+            Port        = $Port
         }
+        if (-not [string]::IsNullOrWhiteSpace($GpuTarget)) {
+            $launchArgs.GpuTarget = $GpuTarget
+        }
+        if ($HasRocmBuild) {
+            $launchArgs.SkipBuild = $true
+        }
+        & $RocmScript @launchArgs
     }
 } else {
     Write-Host "`nDone. Run .\llama-rocm.ps1 -SkipBuild to start the server." -ForegroundColor Yellow
