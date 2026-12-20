@@ -1,2 +1,139 @@
-# llama.cpp-ROCm-autobuild
-Scripts to build llama.cpp for RDNA2 GFX1030
+# llama.cpp ROCm autobuild
+
+PowerShell scripts for building and launching `llama.cpp` on AMD GPUs, plus a
+launcher that downloads compatible GGUF models and maintains the server preset
+file. The build script is currently configured for the `gfx1030` architecture.
+
+## Requirements
+
+- Windows
+- AMD GPU with a ROCm-supported architecture. This script currently targets
+  `gfx1030` (the ROCm wheel repository provides the `device-gfx1030` entry);
+  identify your GPU's architecture before using it, and adjust the script's
+  `device-gfx1030` package selectors and `gfx1030` build targets if needed.
+- Python 3.12 available as `python` or `py`
+- Git
+- CMake and Ninja
+- Visual Studio 2022/2026 Build Tools with the **Desktop development with C++**
+  workload
+- Internet access for Hugging Face and the ROCm/PyTorch wheel repositories
+
+The scripts expect the following default layout:
+
+```text
+E:\llama.cpp\
+  llama-rocm.ps1
+  src\
+  build-rocm\
+  models\
+  config\presets.ini
+E:\rocm-venv\
+```
+
+Edit the default parameters in the scripts or pass overrides on the command
+line when using another location.
+
+## 1. Download models and create presets
+
+The model launcher creates the folder layout, downloads selected models, appends
+their preset sections to `config\presets.ini`, and can launch the ROCm server
+script.
+
+Open PowerShell in this repository and run:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\llama-cpp-launcher.ps1
+```
+
+Choose one or more catalog entries, separated by commas, or press `S` (the
+default) to skip downloading and only synchronize presets for models already in
+the `models` directory.
+
+The script does not overwrite existing preset sections. If it finds a new
+preset, it saves `config\presets.ini.bak` before updating
+`config\presets.ini`.
+
+To use a custom base directory or port:
+
+```powershell
+.\llama-cpp-launcher.ps1 `
+  -BaseDir "D:\llama.cpp" `
+  -RocmScript "D:\llama.cpp\llama-rocm.ps1" `
+  -Port 8080
+```
+
+The launcher uses `E:\llama.cpp` and port `8080` by default. When you accept
+the launch prompt, it calls `llama-rocm.ps1` with `-SkipBuild` if
+`llama-server.exe` already exists; otherwise it performs the complete build.
+
+## 2. Build and start the server
+
+Run the build script directly for a first-time setup:
+
+```powershell
+.\llama-rocm.ps1
+```
+
+This creates `E:\rocm-venv` if needed, installs:
+
+- ROCm 10.2.0 gfx1030 libraries
+- PyTorch 2.15.0 for ROCm 10.2.0 gfx1030
+- torchvision 0.29.2 for ROCm 10.2.0 gfx1030
+
+It also clones `llama.cpp`, configures a HIP build for gfx1030, builds
+`llama-server` and `llama-bench`, and starts the server using
+`E:\llama.cpp\config\presets.ini`.
+
+Example with custom paths and listen settings:
+
+```powershell
+.\llama-rocm.ps1 `
+  -BaseDir "D:\llama.cpp" `
+  -VenvPath "D:\rocm-venv" `
+  -PresetsFile "D:\llama.cpp\config\presets.ini" `
+  -ListenHost "127.0.0.1" `
+  -Port 8080
+```
+
+The default listen host is `127.0.0.1`, and the default port is `8080`.
+
+## Common build options
+
+Start an existing build without rebuilding:
+
+```powershell
+.\llama-rocm.ps1 -SkipBuild
+```
+
+Force wheel installation or verification and update the cloned repository:
+
+```powershell
+.\llama-rocm.ps1 -InstallWheels -UpdateRepo
+```
+
+Update and rebuild everything, deleting the previous `build-rocm` directory:
+
+```powershell
+.\llama-rocm.ps1 -UpdateRepo -CleanBuild
+```
+
+List detected devices without starting the server:
+
+```powershell
+.\llama-rocm.ps1 -SkipBuild -ListDevicesOnly
+```
+
+You can combine these switches with the path parameters. `-SkipBuild` requires
+a previously built `llama-server.exe` under `build-rocm\bin`.
+
+## Troubleshooting
+
+- Run PowerShell from this repository so `.\llama-rocm.ps1` and
+  `.\llama-cpp-launcher.ps1` resolve correctly.
+- If a preset model cannot be found, use the launcher with choice `S` to
+  verify that the preset files exist under `models`.
+- If CMake cannot find Visual C++, install the Visual Studio C++ x64 toolset;
+  the build script locates it through `vswhere.exe`.
+- If Qwen4 fails to load under ROCm, test removing `moe-cache-mib=7680` from
+  the preset or switch to the preset's `n-cpu-moe` option.
