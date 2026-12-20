@@ -49,8 +49,45 @@ if (-not $PSBoundParameters.ContainsKey("PresetsFile")) {
     $PresetsFile = Join-Path $BaseDir "config\presets.ini"
 }
 
-$SavedTargetFile = Join-Path $VenvPath "gpu-target.txt"
-$SavedTarget = if (Test-Path $SavedTargetFile) { (Get-Content $SavedTargetFile -Raw).Trim().ToLowerInvariant() } else { "" }
+$RepoDir  = Join-Path $BaseDir "src"
+$BuildDir = Join-Path $BaseDir "build-rocm"
+
+function Get-InstalledGpuTarget {
+    param([string]$VenvDir, [string]$BuildRoot, [string[]]$ValidTargets)
+
+    $gpuTargetFile = Join-Path $VenvDir "gpu-target.txt"
+    if (Test-Path $gpuTargetFile) {
+        $val = (Get-Content $gpuTargetFile -Raw).Trim().ToLowerInvariant()
+        if ($ValidTargets -contains $val) { return $val }
+    }
+
+    # Fallback 1: infer from existing ROCm wheel folders in site-packages (no pip/python startup needed)
+    $sitePackages = Join-Path $VenvDir "Lib\site-packages"
+    if (Test-Path $sitePackages) {
+        $sdkDirs = Get-ChildItem -Path $sitePackages -Directory -Filter "*_gfx*" -ErrorAction SilentlyContinue
+        foreach ($d in $sdkDirs) {
+            if ($d.Name -match '(gfx[0-9a-z-]+)$') {
+                $candidate = $matches[1].ToLowerInvariant()
+                if ($ValidTargets -contains $candidate) { return $candidate }
+            }
+        }
+    }
+
+    # Fallback 2: infer from existing CMakeCache.txt
+    $cmakeCache = Join-Path $BuildRoot "CMakeCache.txt"
+    if (Test-Path $cmakeCache) {
+        $hit = Select-String -Path $cmakeCache -Pattern '^(?:GPU_TARGETS|AMDGPU_TARGETS):[^=]*=(.+)$' -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($hit) {
+            $candidate = $hit.Matches[0].Groups[1].Value.Trim().ToLowerInvariant()
+            if ($ValidTargets -contains $candidate) { return $candidate }
+        }
+    }
+
+    return ""
+}
+
+$SavedTarget = Get-InstalledGpuTarget -VenvDir $VenvPath -BuildRoot $BuildDir -ValidTargets $SupportedGpuTargets
 
 if ([string]::IsNullOrWhiteSpace($GpuTarget)) {
     if ($SkipBuild -and -not [string]::IsNullOrWhiteSpace($SavedTarget)) {
@@ -72,15 +109,10 @@ if ($SupportedGpuTargets -notcontains $GpuTarget) {
     throw "Unsupported GFX target '$GpuTarget'. Choose one of: $($SupportedGpuTargets -join ', ')"
 }
 
-$RepoDir  = Join-Path $BaseDir "src"
-$BuildDir = Join-Path $BaseDir "build-rocm"
-
 function Ensure-RocmVenvAndWheels {
-    $venvPython = Join-Path $VenvPath "Scripts\python.exe"
-    $rocmSdkExe = Join-Path $VenvPath "Scripts\rocm-sdk.exe"
+    $venvPython    = Join-Path $VenvPath "Scripts\python.exe"
+    $rocmSdkExe    = Join-Path $VenvPath "Scripts\rocm-sdk.exe"
     $gpuTargetFile = Join-Path $VenvPath "gpu-target.txt"
-    $targetChanged = -not (Test-Path $gpuTargetFile) -or
-        ((Get-Content $gpuTargetFile -Raw).Trim() -ne $GpuTarget)
 
     if (-not (Test-Path $venvPython)) {
         Write-Host "[1/6] Creating Python venv at: $VenvPath" -ForegroundColor Cyan
@@ -97,6 +129,11 @@ function Ensure-RocmVenvAndWheels {
         }
         if ($LASTEXITCODE -ne 0) { throw "Failed to create Python virtual environment." }
     }
+
+    # Only treat target as changed if an existing installed target was detected and differs,
+    # or if rocm-sdk.exe is missing altogether.
+    $detectedTarget = Get-InstalledGpuTarget -VenvDir $VenvPath -BuildRoot $BuildDir -ValidTargets $SupportedGpuTargets
+    $targetChanged  = (-not [string]::IsNullOrWhiteSpace($detectedTarget)) -and ($detectedTarget -ne $GpuTarget)
 
     if ($InstallWheels -or (-not (Test-Path $rocmSdkExe)) -or $targetChanged) {
         Write-Host "[2/6] Installing ROCm 10.2.0 + PyTorch wheels for $GpuTarget..." -ForegroundColor Cyan
@@ -119,6 +156,10 @@ function Ensure-RocmVenvAndWheels {
         if ($LASTEXITCODE -ne 0) { throw "rocm-sdk init failed." }
         Set-Content -Path $gpuTargetFile -Value $GpuTarget -NoNewline
     } else {
+        # Backfill gpu-target.txt if rocm-sdk.exe was already installed before this file existed
+        if (-not (Test-Path $gpuTargetFile)) {
+            Set-Content -Path $gpuTargetFile -Value $GpuTarget -NoNewline
+        }
         Write-Host "[1-2/6] Using existing ROCm venv at: $VenvPath ($GpuTarget)" -ForegroundColor DarkCyan
     }
 }
