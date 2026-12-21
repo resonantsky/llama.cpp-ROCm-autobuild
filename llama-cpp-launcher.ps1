@@ -1,267 +1,391 @@
 <#
 .SYNOPSIS
-    Installs ROCm 10.2.0 + PyTorch wheels for the selected GFX target (if needed),
-    builds llama.cpp with HIP for that target, and launches llama-server.
+    Maintains the repository folder layout, downloads curated RX 6800 (16GB) + 128GB RAM
+    GGUF models (with mmproj/MTP files), appends missing sections to config\presets.ini,
+    and optionally launches llama-rocm.ps1.
 
-.USAGE
-    First run (create venv + install wheels + clone + build + start server):
-        .\llama-rocm.ps1
+.PARAMETER UpdatePresets
+    When passed, refreshes existing matching preset sections in config\presets.ini
+    from the catalog (a .bak backup is always saved first).
 
-    Subsequent server launches (skip wheel install & build):
-        .\llama-rocm.ps1 -SkipBuild
-
-    Force reinstall/verify wheels and rebuild latest llama.cpp:
-        .\llama-rocm.ps1 -InstallWheels -UpdateRepo
+.PARAMETER GpuTarget
+    Optional GFX target passed to llama-rocm.ps1 (for example, gfx1030).
 #>
 
 [CmdletBinding()]
 param(
-    [string]$BaseDir       = $PSScriptRoot,
-    [string]$VenvPath,
-    [string]$PresetsFile,
+    [string]$BaseDir    = $PSScriptRoot,
+    [string]$RocmScript = (Join-Path $PSScriptRoot "llama-rocm.ps1"),
     [string]$GpuTarget,
-    [string]$ListenHost    = "127.0.0.1",
-    [int]   $Port          = 8080,
-
-    # === WORKFLOW TOGGLES ===
-    [switch]$InstallWheels,
-    [switch]$SkipBuild,
-    [switch]$UpdateRepo,
-    [switch]$CleanBuild,
-    [switch]$ListDevicesOnly
+    [int]   $Port       = 8080,
+    [switch]$UpdatePresets
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$SupportedGpuTargets = @(
-    "gfx1010", "gfx1011", "gfx1012",
-    "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036",
-    "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx110x",
-    "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx115x",
-    "gfx12-0", "gfx1200", "gfx1201", "gfx1250",
-    "gfx908", "gfx90a", "gfx942", "gfx950"
+function Write-Step($Msg) {
+    Write-Host "`n============================================================" -ForegroundColor DarkCyan
+    Write-Host " $Msg" -ForegroundColor Cyan
+    Write-Host "============================================================" -ForegroundColor DarkCyan
+}
+
+function Download-FileWithResume {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$OutFile
+    )
+    if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+        Write-Host "Downloading -> $OutFile" -ForegroundColor Gray
+        & curl.exe -L -C - --fail --retry 3 --retry-delay 3 --progress-bar -o "$OutFile" "$Url"
+        if ($LASTEXITCODE -ne 0) {
+            throw "curl.exe failed with exit code $LASTEXITCODE while downloading $Url"
+        }
+    } else {
+        Write-Host "Downloading via Invoke-WebRequest -> $OutFile" -ForegroundColor Gray
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing
+    }
+}
+
+# ==============================================================================
+# PHASE 1: FOLDER PROVISIONING & ROCM RUNTIME CHECK
+# ==============================================================================
+Write-Step "Phase 1/3: Maintaining $BaseDir Folder Structure"
+
+$Dirs = @{
+    Base   = $BaseDir
+    Models = Join-Path $BaseDir "models"
+    Config = Join-Path $BaseDir "config"
+    Logs   = Join-Path $BaseDir "logs"
+    Tmp    = Join-Path $BaseDir "tmp"
+}
+
+foreach ($key in $Dirs.Keys) {
+    if (-not (Test-Path $Dirs[$key])) {
+        New-Item -ItemType Directory -Path $Dirs[$key] -Force | Out-Null
+        Write-Host "Created: $($Dirs[$key])" -ForegroundColor Green
+    } else {
+        Write-Host "Exists : $($Dirs[$key])" -ForegroundColor DarkGray
+    }
+}
+
+$PresetFile   = Join-Path $Dirs.Config "presets.ini"
+$RocmServer   = Join-Path $BaseDir "build-rocm\bin\llama-server.exe"
+$RocmServerRl = Join-Path $BaseDir "build-rocm\bin\Release\llama-server.exe"
+$HasRocmBuild = (Test-Path $RocmServer) -or (Test-Path $RocmServerRl)
+
+Write-Host "ROCm script : $(if (Test-Path $RocmScript) { $RocmScript } else { 'MISSING - place llama-rocm.ps1 in ' + $BaseDir })"
+Write-Host "ROCm binary : $(if ($HasRocmBuild) { 'Built (build-rocm\bin\llama-server.exe)' } else { 'Not built yet (llama-rocm.ps1 will build on first launch)' })"
+
+# ==============================================================================
+# PHASE 2: MODEL CATALOG & DOWNLOAD (RX 6800 gfx1030 16GB ROCm + 128GB RAM)
+# ==============================================================================
+Write-Step "Phase 2/3: Choose Models to Download (RX 6800 16GB ROCm + 128GB RAM)"
+
+$ModelCatalog = @(
+    [PSCustomObject]@{
+        Id          = "1"
+        Name        = "Qwen4-35B-A3B Uncensored (AD-Q4_K_M + mmproj)"
+        PresetId    = "qwen4-35b-a3b-uncensored"
+        SizeGB      = 39.5
+        Tier        = "Daily driver | 3B active + embedded MTP + GPU vision"
+        Files       = @(
+            @{ FileName = "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"; Url = "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf" }
+            @{ FileName = "mmproj-Qwen4-35B-A3B-F16.gguf";           Url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf" }
+        )
+        PresetBlock = @(
+            "[qwen4-35b-a3b-uncensored]",
+            "model = $(Join-Path $Dirs.Models 'Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf')",
+            "mmproj = $(Join-Path $Dirs.Models 'mmproj-Qwen4-35B-A3B-F16.gguf')",
+            "jinja = true",
+            "fit = off",
+            "fit-target = 1536",
+            "n-gpu-layers = 99",
+            "cpu-moe = true",
+            "moe-cache-fit = true",
+            "moe-cache-cpu-share = 0.0",
+            "mmproj-offload = on",
+            "override-tensor = per_layer_token_embd=CPU",
+            "load-mode = none",
+            "lazy-mode = off",
+            "threads = 8",
+            "threads-batch = 12",
+            "cpu-mask = 0x5555",
+            "cpu-strict = 1",
+            "cpu-mask-batch = 0x55555555",
+            "cpu-strict-batch = 0",
+            "flash-attn = on",
+            "ctx-size = 131072",
+            "parallel = 1",
+            "cache-type-k = f16",
+            "cache-type-v = f16",
+            "batch-size = 2048",
+            "ubatch-size = 2048",
+            "image-min-tokens = 1024",
+            "image-max-tokens = 2048",
+            "temp = 1.0",
+            "top-p = 0.95",
+            "top-k = 20",
+            "min-p = 0.0",
+            "reasoning = on",
+            "reasoning-preserve = true",
+            "spec-type = draft-mtp",
+            "spec-draft-n-max = 4",
+            "spec-draft-p-min = 0.25",
+            "cache-ram = 32768",
+            "ctx-checkpoints = 96",
+            "checkpoint-min-step = 2048",
+            "sleep-idle-seconds = 600",
+            "log-colors = on"
+        )
+    },
+    [PSCustomObject]@{
+        Id          = "2"
+        Name        = "Gemma-4-26B-A4B-IT QAT (UD-Q4_K_XL + MTP + mmproj)"
+        PresetId    = "gemma-4-26b-a4b-qat"
+        SizeGB      = 15.8
+        Tier        = "Fastest all-rounder | Fits nearly all in 16GB VRAM + MTP + GPU vision"
+        Files       = @(
+            @{ FileName = "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"; Url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf" }
+            @{ FileName = "mtp-gemma-4-26B-A4B-it.gguf";            Url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf" }
+            @{ FileName = "mmproj-gemma-4-26B-A4B-F16.gguf";        Url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mmproj-F16.gguf" }
+        )
+        PresetBlock = @(
+            "[gemma-4-26b-a4b-qat]",
+            "model = $(Join-Path $Dirs.Models 'gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf')",
+            "mmproj = $(Join-Path $Dirs.Models 'mmproj-gemma-4-26B-A4B-F16.gguf')",
+            "model-draft = $(Join-Path $Dirs.Models 'mtp-gemma-4-26B-A4B-it.gguf')",
+            "jinja = true",
+            "fit = off",
+            "fit-target = 1536",
+            "n-gpu-layers = 99",
+            "moe-cache-fit = true",
+            "moe-cache-cpu-share = 0.0",
+            "mmproj-offload = on",
+            "load-mode = none",
+            "lazy-mode = off",
+            "threads = 8",
+            "threads-batch = 12",
+            "cpu-mask = 0x5555",
+            "cpu-strict = 1",
+            "cpu-mask-batch = 0x55555555",
+            "cpu-strict-batch = 0",
+            "flash-attn = on",
+            "ctx-size = 131072",
+            "parallel = 1",
+            "cache-type-k = f16",
+            "cache-type-v = f16",
+            "batch-size = 2048",
+            "ubatch-size = 2048",
+            "temp = 1.0",
+            "top-p = 0.95",
+            "top-k = 64",
+            "min-p = 0.0",
+            "reasoning = on",
+            "reasoning-preserve = true",
+            "spec-type = draft-mtp",
+            "spec-draft-n-max = 4",
+            "cache-ram = 32768",
+            "ctx-checkpoints = 96",
+            "checkpoint-min-step = 2048",
+            "sleep-idle-seconds = 600",
+            "log-colors = on"
+        )
+    },
+    [PSCustomObject]@{
+        Id          = "3"
+        Name        = "Qwen3.6-35B-A3B MTP (UD-Q4_K_XL)"
+        PresetId    = "qwen3.6-35b-a3b-mtp"
+        SizeGB      = 22.4
+        Tier        = "Lighter Qwen4 sibling (~13GB smaller, no n-gram table) + embedded MTP"
+        Files       = @(
+            @{ FileName = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"; Url = "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf" }
+        )
+        PresetBlock = @(
+            "[qwen3.6-35b-a3b-mtp]",
+            "model = $(Join-Path $Dirs.Models 'Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf')",
+            "jinja = true",
+            "fit = off",
+            "fit-target = 1536",
+            "n-gpu-layers = 99",
+            "moe-cache-fit = true",
+            "moe-cache-cpu-share = 0.0",
+            "load-mode = none",
+            "lazy-mode = off",
+            "threads = 8",
+            "threads-batch = 12",
+            "cpu-mask = 0x5555",
+            "cpu-strict = 1",
+            "cpu-mask-batch = 0x55555555",
+            "cpu-strict-batch = 0",
+            "flash-attn = on",
+            "ctx-size = 131072",
+            "parallel = 1",
+            "cache-type-k = f16",
+            "cache-type-v = f16",
+            "batch-size = 2048",
+            "ubatch-size = 2048",
+            "temp = 1.0",
+            "top-p = 0.95",
+            "top-k = 20",
+            "min-p = 0.0",
+            "reasoning = on",
+            "reasoning-preserve = true",
+            "spec-type = draft-mtp",
+            "spec-draft-n-max = 4",
+            "spec-draft-p-min = 0.25",
+            "cache-ram = 32768",
+            "ctx-checkpoints = 96",
+            "checkpoint-min-step = 2048",
+            "sleep-idle-seconds = 600",
+            "log-colors = on"
+        )
+    },
+    [PSCustomObject]@{
+        Id          = "4"
+        Name        = "Nemotron-Labs-Cascade-3-30B-A3B (imatrix Q4_K_M)"
+        PresetId    = "nemotron-cascade-3-30b-a3b"
+        SizeGB      = 19.7
+        Tier        = "Mamba-2 + MoE (3.5B active) | Majority fits in 16GB gfx1030 VRAM + tiny KV"
+        Files       = @(
+            @{ FileName = "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf"; Url = "https://huggingface.co/AesSedai/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf" }
+        )
+        PresetBlock = @(
+            "[nemotron-cascade-3-30b-a3b]",
+            "model = $(Join-Path $Dirs.Models 'Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf')",
+            "jinja = true",
+            "fit = off",
+            "fit-target = 1536",
+            "n-gpu-layers = 99",
+            "; Leave cpu-moe unset so moe-cache-fit places ~60%+ of MoE layers in 16GB gfx1030 VRAM",
+            "; and fills remaining headroom with hot-expert cache (faster prefill + decode).",
+            "moe-cache-fit = true",
+            "moe-cache-cpu-share = 0.0",
+            "load-mode = none",
+            "lazy-mode = off",
+            "threads = 8",
+            "threads-batch = 12",
+            "cpu-mask = 0x5555",
+            "cpu-strict = 1",
+            "cpu-mask-batch = 0x55555555",
+            "cpu-strict-batch = 0",
+            "flash-attn = on",
+            "ctx-size = 131072",
+            "parallel = 1",
+            "cache-type-k = f16",
+            "cache-type-v = f16",
+            "batch-size = 2048",
+            "ubatch-size = 2048",
+            "; NVIDIA Cascade-3 recommended sampling (reasoning + general)",
+            "temp = 1.0",
+            "top-p = 1.0",
+            "top-k = 0",
+            "min-p = 0.0",
+            "reasoning = on",
+            "reasoning-preserve = true",
+            "; Hybrid Mamba-2 recurrent checkpoints",
+            "cache-ram = 32768",
+            "ctx-checkpoints = 96",
+            "checkpoint-min-step = 2048",
+            "sleep-idle-seconds = 600",
+            "log-colors = on"
+        )
+    }
 )
 
-if (-not $PSBoundParameters.ContainsKey("VenvPath")) {
-    $VenvPath = Join-Path $BaseDir "rocm-venv"
+Write-Host ""
+foreach ($m in $ModelCatalog) {
+    $primaryFile = Join-Path $Dirs.Models $m.Files[0].FileName
+    $status = if (Test-Path $primaryFile) { "[Installed]" } else { "           " }
+    Write-Host ("  [{0}] {1} {2,-48} ({3,4} GB) - {4}" -f $m.Id, $status, $m.Name, $m.SizeGB, $m.Tier) -ForegroundColor White
 }
-if (-not $PSBoundParameters.ContainsKey("PresetsFile")) {
-    $PresetsFile = Join-Path $BaseDir "config\presets.ini"
+Write-Host "  [S] Skip downloads (sync presets.ini only for models already in $($Dirs.Models))" -ForegroundColor DarkYellow
+
+$driveLetter = (Split-Path $Dirs.Models -Qualifier).TrimEnd(':')
+$freeGB = [math]::Round((Get-PSDrive -Name $driveLetter).Free / 1GB, 1)
+Write-Host "`nFree disk space on ${driveLetter}: $freeGB GB" -ForegroundColor Cyan
+
+$choice = Read-Host "`nEnter choice(s) comma-separated (e.g. 4 or 2,4 or S) [Default: S]"
+if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "S" }
+
+$tokens = $choice.ToUpper().Split(',') | ForEach-Object { $_.Trim() }
+$selectedModels = if ($tokens -contains "S") { @() } else { $ModelCatalog | Where-Object { $_.Id -in $tokens } }
+
+if ($selectedModels.Count -gt 0) {
+    $totalSize = ($selectedModels | Measure-Object -Property SizeGB -Sum).Sum
+    if ($totalSize -gt ($freeGB - 5)) {
+        Write-Warning "Selected models require ~${totalSize} GB, and drive ${driveLetter}: has ${freeGB} GB free."
+        $confirm = Read-Host "Continue anyway? (y/N)"
+        if ($confirm -notmatch '^[Yy]') { exit 1 }
+    }
+
+    foreach ($m in $selectedModels) {
+        Write-Host "`nDownloading $($m.Name)..." -ForegroundColor Cyan
+        foreach ($f in $m.Files) {
+            $destPath = Join-Path $Dirs.Models $f.FileName
+            Download-FileWithResume -Url $f.Url -OutFile $destPath
+        }
+    }
 }
 
-$SavedTargetFile = Join-Path $VenvPath "gpu-target.txt"
-$SavedTarget = if (Test-Path $SavedTargetFile) { (Get-Content $SavedTargetFile -Raw).Trim().ToLowerInvariant() } else { "" }
+# ==============================================================================
+# PHASE 3: NON-DESTRUCTIVE PRESETS.INI SYNC & ROCM LAUNCH HANDOFF
+# ==============================================================================
+Write-Step "Phase 3/3: Syncing config\presets.ini"
 
-if ([string]::IsNullOrWhiteSpace($GpuTarget)) {
-    if ($SkipBuild -and -not [string]::IsNullOrWhiteSpace($SavedTarget)) {
-        $GpuTarget = $SavedTarget
+if (Test-Path $PresetFile) {
+    Copy-Item $PresetFile "$PresetFile.bak" -Force
+    $existingText = Get-Content $PresetFile -Raw
+} else {
+    $existingText = ""
+}
+
+$changedCount = 0
+foreach ($m in $ModelCatalog) {
+    $primaryPath   = Join-Path $Dirs.Models $m.Files[0].FileName
+    $sectionHeader = "[$($m.PresetId)]"
+    $blockText     = ($m.PresetBlock -join "`r`n") + "`r`n"
+
+    if (-not (Test-Path $primaryPath)) { continue }
+
+    $sectionPattern = "(?ms)^$([regex]::Escape($sectionHeader))\r?\n.*?(?=^\[|\z)"
+    if ($existingText -match $sectionPattern) {
+        if ($UpdatePresets) {
+            $existingText = [regex]::Replace($existingText, $sectionPattern, $blockText + "`r`n")
+            $changedCount++
+            Write-Host "Updated preset section: $sectionHeader" -ForegroundColor Yellow
+        }
     } else {
-        Write-Host "Supported GFX targets from the AMD ROCm wheel repository:" -ForegroundColor Cyan
-        Write-Host ($SupportedGpuTargets -join ", ")
-        $prompt = if ($SavedTarget) {
-            "Enter your GPU architecture [Default: $SavedTarget]"
+        $existingText = $existingText.TrimEnd() + "`r`n`r`n" + $blockText
+        $changedCount++
+        Write-Host "Added preset section: $sectionHeader" -ForegroundColor Green
+    }
+}
+
+if ($changedCount -gt 0 -or (-not (Test-Path $PresetFile))) {
+    $existingText.TrimStart() | Set-Content -Path $PresetFile -Encoding UTF8
+    Write-Host "Saved: $PresetFile (backup saved to presets.ini.bak)" -ForegroundColor Green
+} else {
+    Write-Host "No new sections needed; existing $PresetFile left untouched (pass -UpdatePresets to overwrite)." -ForegroundColor DarkGray
+}
+
+if (Test-Path $RocmScript) {
+    $launchNow = Read-Host "`nLaunch llama-rocm.ps1 now? (Y/n)"
+    if ([string]::IsNullOrWhiteSpace($launchNow) -or $launchNow -match '^[Yy]') {
+        $launchArgs = @{
+            PresetsFile = $PresetFile
+            Port        = $Port
+        }
+        if (-not [string]::IsNullOrWhiteSpace($GpuTarget)) {
+            $launchArgs.GpuTarget = $GpuTarget
+        }
+        if ($HasRocmBuild) {
+            & $RocmScript @launchArgs -SkipBuild
         } else {
-            "Enter your GPU architecture (for example, gfx1030)"
-        }
-        $inputTarget = Read-Host $prompt
-        $GpuTarget = if ([string]::IsNullOrWhiteSpace($inputTarget) -and $SavedTarget) { $SavedTarget } else { $inputTarget }
-    }
-}
-$GpuTarget = $GpuTarget.Trim().ToLowerInvariant()
-if ($SupportedGpuTargets -notcontains $GpuTarget) {
-    throw "Unsupported GFX target '$GpuTarget'. Choose one of: $($SupportedGpuTargets -join ', ')"
-}
-
-$RepoDir  = Join-Path $BaseDir "src"
-$BuildDir = Join-Path $BaseDir "build-rocm"
-
-function Ensure-RocmVenvAndWheels {
-    $venvPython = Join-Path $VenvPath "Scripts\python.exe"
-    $rocmSdkExe = Join-Path $VenvPath "Scripts\rocm-sdk.exe"
-    $gpuTargetFile = Join-Path $VenvPath "gpu-target.txt"
-    $targetChanged = -not (Test-Path $gpuTargetFile) -or
-        ((Get-Content $gpuTargetFile -Raw).Trim() -ne $GpuTarget)
-
-    if (-not (Test-Path $venvPython)) {
-        Write-Host "[1/6] Creating Python venv at: $VenvPath" -ForegroundColor Cyan
-        $pyExe = Get-Command python -ErrorAction SilentlyContinue |
-            Where-Object { $_.Source -notlike "*\Microsoft\WindowsApps\*" } |
-            Select-Object -First 1
-
-        if ($pyExe) {
-            & $pyExe.Source -m venv $VenvPath
-        } elseif (Get-Command py -ErrorAction SilentlyContinue) {
-            & py -3.12 -m venv $VenvPath
-        } else {
-            throw "No usable Python interpreter found on PATH."
-        }
-        if ($LASTEXITCODE -ne 0) { throw "Failed to create Python virtual environment." }
-    }
-
-    if ($InstallWheels -or (-not (Test-Path $rocmSdkExe)) -or $targetChanged) {
-        Write-Host "[2/6] Installing ROCm 10.2.0 + PyTorch wheels for $GpuTarget..." -ForegroundColor Cyan
-        & $venvPython -m pip install --upgrade pip
-        if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
-
-        # Quote [...] specs so PowerShell does not treat brackets as glob wildcards.
-        # 'devel' is included alongside 'libraries' so rocm-sdk path --cmake works for CMake builds.
-        & $venvPython -m pip install `
-            --index-url https://stable.repo.amd.com/rocm/whl-next/ `
-            --extra-index-url https://pypi.org/simple `
-            "rocm[libraries,devel,device-$GpuTarget]==10.2.0" `
-            "torch[device-$GpuTarget]==2.15.0+rocm10.2.0" `
-            "torchvision[device-$GpuTarget]==0.29.2+rocm10.2.0"
-
-        if ($LASTEXITCODE -ne 0) { throw "ROCm / PyTorch wheel installation failed." }
-
-        Write-Host "Initializing ROCm devel links (rocm-sdk init)..." -ForegroundColor Cyan
-        & $rocmSdkExe init
-        if ($LASTEXITCODE -ne 0) { throw "rocm-sdk init failed." }
-        Set-Content -Path $gpuTargetFile -Value $GpuTarget -NoNewline
-    } else {
-        Write-Host "[1-2/6] Using existing ROCm venv at: $VenvPath ($GpuTarget)" -ForegroundColor DarkCyan
-    }
-}
-
-function Import-VsDevEnv {
-    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not (Test-Path $vswhere)) {
-        throw "vswhere.exe not found. Install Visual Studio 2022/2026 Build Tools (Desktop development with C++)."
-    }
-
-    $vsInstall = & $vswhere -latest -products * `
-        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-        -property installationPath
-
-    if (-not $vsInstall) {
-        throw "No VS C++ x64 toolset found via vswhere."
-    }
-
-    $vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\vcvars64.bat"
-    if (-not (Test-Path $vcvars)) {
-        throw "vcvars64.bat not found at: $vcvars"
-    }
-
-    Write-Host "[4/6] Loading MSVC x64 environment from: $vsInstall" -ForegroundColor Cyan
-    cmd.exe /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-        if ($_ -match '^([^=]+)=(.*)$') {
-            [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], "Process")
+            & $RocmScript @launchArgs
         }
     }
+} else {
+    Write-Host "`nDone. Run .\llama-rocm.ps1 -SkipBuild to start the server." -ForegroundColor Yellow
 }
-
-function Initialize-RocmWheelEnv {
-    $rocmSdkExe = Join-Path $VenvPath "Scripts\rocm-sdk.exe"
-    if (-not (Test-Path $rocmSdkExe)) {
-        throw "rocm-sdk.exe not found at: $rocmSdkExe"
-    }
-
-    Write-Host "[3/6] Wiring rocm-sdk paths from: $VenvPath" -ForegroundColor Cyan
-    $env:VIRTUAL_ENV = $VenvPath
-    $env:PATH        = "$(Join-Path $VenvPath 'Scripts');$env:PATH"
-
-    $rocmRoot  = (& $rocmSdkExe path --root).Trim()
-    $cmakePath = (& $rocmSdkExe path --cmake).Trim()
-    $binPath   = (& $rocmSdkExe path --bin).Trim()
-
-    $llvmBin = if (Test-Path (Join-Path $rocmRoot "lib\llvm\bin\clang.exe")) {
-        Join-Path $rocmRoot "lib\llvm\bin"
-    } elseif (Test-Path (Join-Path $rocmRoot "llvm\bin\clang.exe")) {
-        Join-Path $rocmRoot "llvm\bin"
-    } else {
-        throw "Could not find clang.exe inside rocm-sdk root: $rocmRoot"
-    }
-
-    $env:HIP_PATH          = $rocmRoot
-    $env:HIP_PLATFORM      = "amd"
-    $env:HIPCXX            = (Join-Path $llvmBin "clang++.exe")
-    $env:CMAKE_PREFIX_PATH = "$cmakePath;$rocmRoot"
-    $env:PATH              = "$binPath;$llvmBin;$env:PATH"
-
-    return @{
-        Root    = $rocmRoot
-        LlvmBin = $llvmBin
-        BinPath = $binPath
-    }
-}
-
-# --- Main Flow ---
-Ensure-RocmVenvAndWheels
-$rocm = Initialize-RocmWheelEnv
-
-if (-not $SkipBuild) {
-    Import-VsDevEnv
-    $env:PATH = "$($rocm.BinPath);$($rocm.LlvmBin);$env:PATH"
-
-    Write-Host "[5/6] Preparing llama.cpp source in: $RepoDir" -ForegroundColor Cyan
-    if (-not (Test-Path (Join-Path $RepoDir ".git"))) {
-        git clone --depth 1 https://github.com/ggml-org/llama.cpp.git $RepoDir
-        if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
-    } elseif ($UpdateRepo) {
-        Push-Location $RepoDir
-        try {
-            git pull --ff-only
-            if ($LASTEXITCODE -ne 0) { throw "git pull failed." }
-        } finally {
-            Pop-Location
-        }
-    }
-
-    if ($CleanBuild -and (Test-Path $BuildDir)) {
-        Remove-Item -Recurse -Force $BuildDir
-    }
-
-    Write-Host "[6/6] Configuring & building llama.cpp (HIP $GpuTarget)..." -ForegroundColor Cyan
-    $clangC   = (Join-Path $rocm.LlvmBin "clang.exe") -replace '\\', '/'
-    $clangCxx = (Join-Path $rocm.LlvmBin "clang++.exe") -replace '\\', '/'
-
-    # GGML_HIP_ROCWMMA_FATTN stays OFF by default for universal RDNA2 (gfx1030) compatibility.
-    & cmake -S $RepoDir -B $BuildDir -G Ninja `
-        -DCMAKE_BUILD_TYPE=Release `
-        -DGGML_HIP=ON `
-        -DGGML_HIP_ROCWMMA_FATTN=OFF `
-        "-DGPU_TARGETS=$GpuTarget" `
-        "-DAMDGPU_TARGETS=$GpuTarget" `
-        -DCMAKE_C_COMPILER="$clangC" `
-        -DCMAKE_CXX_COMPILER="$clangCxx" `
-        -DGGML_BACKEND_DL=OFF `
-        -DGGML_NATIVE=ON `
-        -DLLAMA_CURL=OFF
-
-    if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
-
-    & cmake --build $BuildDir --config Release --target llama-server llama-bench
-    if ($LASTEXITCODE -ne 0) { throw "CMake build failed." }
-}
-
-# Stabilizes Windows HIP execution (particularly on RDNA2 / gfx1030)
-$env:GGML_CUDA_DISABLE_GRAPHS = "1"
-
-$ServerExe = @(
-    (Join-Path $BuildDir "bin\llama-server.exe"),
-    (Join-Path $BuildDir "bin\Release\llama-server.exe")
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-
-if (-not $ServerExe) {
-    throw "llama-server.exe not found under $BuildDir\bin. Run without -SkipBuild first."
-}
-
-Write-Host "`nDetected devices ($ServerExe):" -ForegroundColor Cyan
-& $ServerExe --list-devices
-
-if ($ListDevicesOnly) {
-    exit 0
-}
-
-if (-not (Test-Path $PresetsFile)) {
-    throw "presets.ini not found at: $PresetsFile"
-}
-
-Write-Host "`nStarting llama-server (ROCm $GpuTarget) with presets: $PresetsFile" -ForegroundColor Green
-Write-Host "Tip: If an older build lacks moe-cache-fit, run .\llama-rocm.ps1 -UpdateRepo or swap to static moe-cache-mib / n-cpu-moe." -ForegroundColor Yellow
-
-& $ServerExe `
-    --models-preset $PresetsFile `
-    --models-max 1 `
-    --host $ListenHost `
-    --port $Port
