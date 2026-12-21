@@ -292,6 +292,57 @@ $ModelCatalog = @(
             "sleep-idle-seconds = 600",
             "log-colors = on"
         )
+    },
+    [PSCustomObject]@{
+        Id          = "5"
+        Name        = "Muse-Glimmer-1.5-30B Uncensored (INT4-Q4_K, text-only)"
+        PresetId    = "muse-glimmer-1.5-30b-uncensored"
+        SizeGB      = 17.0 # Approx ~17 GB for 28B Q4_K (exact bytes unconfirmed via /tree/main)
+        Tier        = "Dense 28B abliterated | Auto-fit max layers in 16GB VRAM + RAM spill + tiny SWA KV"
+        Files       = @(
+            # SHA-256: 24ae7b3e9eee2b13932d996ede469c20011618a8e29ca7e631757fc34ea0c3e7
+            @{ FileName = "Muse-Glimmer-1.5-30B-INT4-Q4_K-uncensored.gguf"; Url = "https://huggingface.co/joaoalvarenga/Muse-Glimmer-1.5-30B-GGUF-uncensored/resolve/main/Muse-Glimmer-1.5-30B-INT4-Q4_K-uncensored.gguf" }
+        )
+        PresetBlock = @(
+            "[muse-glimmer-1.5-30b-uncensored]",
+            "model = $(Join-Path $Dirs.Models 'Muse-Glimmer-1.5-30B-INT4-Q4_K-uncensored.gguf')",
+            "jinja = true",
+            "; Dense 28B (52 layers, no mmproj/DFlash in this repo): fit=on packs max layers into 16GB RX 6800",
+            "; leaving 1536 MiB headroom and spilling remaining layers into 128GB RAM.",
+            "fit = on",
+            "fit-target = 1536",
+            "n-gpu-layers = 99",
+            "load-mode = none",
+            "lazy-mode = off",
+            "threads = 8",
+            "threads-batch = 12",
+            "cpu-mask = 0x5555",
+            "cpu-strict = 1",
+            "cpu-mask-batch = 0x55555555",
+            "cpu-strict-batch = 0",
+            "flash-attn = on",
+            "; 39 SWA-2048 local layers + 13 global layers with 2 KV heads -> 64K f16 KV cache is <1GB",
+            "ctx-size = 65536",
+            "parallel = 1",
+            "cache-type-k = f16",
+            "cache-type-v = f16",
+            "batch-size = 2048",
+            "ubatch-size = 2048",
+            "; Meta Muse Glimmer 1.5 recommended sampling + to=self / to=user reasoning channels",
+            "temp = 1.0",
+            "top-p = 0.95",
+            "top-k = 64",
+            "min-p = 0.0",
+            "reasoning = on",
+            "reasoning-preserve = true",
+            "; Uncomment for shorter/faster responses (recommended by repo card for short chats):",
+            "; chat-template-kwargs = {`"reasoning_effort`":`"low`"}",
+            "cache-ram = 32768",
+            "ctx-checkpoints = 96",
+            "checkpoint-min-step = 2048",
+            "sleep-idle-seconds = 600",
+            "log-colors = on"
+        )
     }
 )
 
@@ -344,16 +395,19 @@ if (Test-Path $PresetFile) {
 
 $changedCount = 0
 foreach ($m in $ModelCatalog) {
-    $primaryPath   = Join-Path $Dirs.Models $m.Files[0].FileName
+    $allFilesExist = @($m.Files | Where-Object {
+        Test-Path (Join-Path $Dirs.Models $_.FileName)
+    }).Count -eq $m.Files.Count
     $sectionHeader = "[$($m.PresetId)]"
     $blockText     = ($m.PresetBlock -join "`r`n") + "`r`n"
 
-    if (-not (Test-Path $primaryPath)) { continue }
+    if (-not $allFilesExist) { continue }
 
     $sectionPattern = "(?ms)^$([regex]::Escape($sectionHeader))\r?\n.*?(?=^\[|\z)"
     if ($existingText -match $sectionPattern) {
         if ($UpdatePresets) {
-            $existingText = [regex]::Replace($existingText, $sectionPattern, $blockText + "`r`n")
+            $replacement = { param($match) return ($blockText + "`r`n") }
+            $existingText = [regex]::Replace($existingText, $sectionPattern, $replacement)
             $changedCount++
             Write-Host "Updated preset section: $sectionHeader" -ForegroundColor Yellow
         }
@@ -366,7 +420,11 @@ foreach ($m in $ModelCatalog) {
 
 if ($changedCount -gt 0 -or (-not (Test-Path $PresetFile))) {
     $existingText.TrimStart() | Set-Content -Path $PresetFile -Encoding UTF8
-    Write-Host "Saved: $PresetFile (backup saved to presets.ini.bak)" -ForegroundColor Green
+    if (Test-Path "$PresetFile.bak") {
+        Write-Host "Saved: $PresetFile (backup saved to presets.ini.bak)" -ForegroundColor Green
+    } else {
+        Write-Host "Saved: $PresetFile" -ForegroundColor Green
+    }
 } else {
     Write-Host "No new sections needed; existing $PresetFile left untouched (pass -UpdatePresets to overwrite)." -ForegroundColor DarkGray
 }
