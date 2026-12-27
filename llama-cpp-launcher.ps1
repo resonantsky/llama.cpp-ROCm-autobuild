@@ -5,11 +5,14 @@
     and optionally launches llama-rocm.ps1.
 
 .PARAMETER UpdatePresets
-    When passed, refreshes existing matching preset sections in config\presets.ini
-    from the catalog (a .bak backup is always saved first).
+    Retained for compatibility. Existing sections are never overwritten; missing
+    catalog sections are appended to config\presets.ini.
 
 .PARAMETER GpuTarget
     Optional GFX target passed to llama-rocm.ps1 (for example, gfx1030).
+
+.PARAMETER UpdateBuild
+    Explicitly rebuild llama.cpp through llama-rocm.ps1 when launching it.
 #>
 
 [CmdletBinding()]
@@ -18,7 +21,8 @@ param(
     [string]$RocmScript = (Join-Path $PSScriptRoot "llama-rocm.ps1"),
     [string]$GpuTarget,
     [int]   $Port       = 8080,
-    [switch]$UpdatePresets
+    [switch]$UpdatePresets,
+    [switch]$UpdateBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,12 +75,14 @@ foreach ($key in $Dirs.Keys) {
 }
 
 $PresetFile   = Join-Path $Dirs.Config "presets.ini"
+$RocmBuildDir = Join-Path $BaseDir "build-rocm"
 $RocmServer   = Join-Path $BaseDir "build-rocm\bin\llama-server.exe"
 $RocmServerRl = Join-Path $BaseDir "build-rocm\bin\Release\llama-server.exe"
 $HasRocmBuild = (Test-Path $RocmServer) -or (Test-Path $RocmServerRl)
+$HasRocmBuildState = Test-Path $RocmBuildDir
 
 Write-Host "ROCm script : $(if (Test-Path $RocmScript) { $RocmScript } else { 'MISSING - place llama-rocm.ps1 in ' + $BaseDir })"
-Write-Host "ROCm binary : $(if ($HasRocmBuild) { 'Built (build-rocm\bin\llama-server.exe)' } else { 'Not built yet (llama-rocm.ps1 will build on first launch)' })"
+Write-Host "ROCm binary : $(if ($HasRocmBuild) { 'Built (build-rocm\bin\llama-server.exe)' } elseif ($HasRocmBuildState) { 'Build directory exists; preserved unless -UpdateBuild is passed' } else { 'Not built yet (llama-rocm.ps1 will build on first launch)' })"
 
 # ==============================================================================
 # PHASE 2: MODEL CATALOG & DOWNLOAD (RX 6800 gfx1030 16GB ROCm + 128GB RAM)
@@ -345,6 +351,52 @@ $ModelCatalog = @(
             "sleep-idle-seconds = 600",
             "log-colors = on"
         )
+    },
+    [PSCustomObject]@{
+        Id          = "6"
+        Name        = "Qwen2.5-Coder-3B-Instruct (FP16, web dev)"
+        PresetId    = "qwen2.5-coder-3b-f16"
+        SizeGB      = 6.2
+        Tier        = "Dense 3B F16 | Fits 100% in 16GB gfx1030 VRAM + 32K F16 KV (~7.5GB total)"
+        Files       = @(
+            # Verify the exact case-sensitive remote filename on Hugging Face if downloading via curl
+            # (Qwen's official GGUF repo uses lowercase *-fp16.gguf; local file saves as *-F16.gguf)
+            @{ FileName = "Qwen2.5-Coder-3B-Instruct-F16.gguf"; Url = "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-fp16.gguf" }
+        )
+        PresetBlock = @(
+            "[qwen2.5-coder-3b-f16]",
+            "model = $(Join-Path $Dirs.Models 'Qwen2.5-Coder-3B-Instruct-F16.gguf')",
+            "jinja = true",
+            "; Dense 3B F16 (~6.2GB) + 32K F16 KV (~1.2GB) fits completely in 16GB RX 6800 VRAM",
+            "fit = off",
+            "n-gpu-layers = 99",
+            "load-mode = none",
+            "lazy-mode = off",
+            "threads = 8",
+            "threads-batch = 12",
+            "cpu-mask = 0x5555",
+            "cpu-strict = 1",
+            "cpu-mask-batch = 0x55555555",
+            "cpu-strict-batch = 0",
+            "flash-attn = on",
+            "ctx-size = 32768",
+            "parallel = 1",
+            "cache-type-k = f16",
+            "cache-type-v = f16",
+            "batch-size = 2048",
+            "ubatch-size = 2048",
+            "; Deterministic web-code / tool-calling sampling (raise temp to 0.7 for general chat)",
+            "temp = 0.7",
+            "top-p = 0.8",
+            "top-k = 20",
+            "min-p = 0.0",
+            "repeat-penalty = 1.05",
+            "cache-ram = 32768",
+            "ctx-checkpoints = 96",
+            "checkpoint-min-step = 2048",
+            "sleep-idle-seconds = 600",
+            "log-colors = on"
+        )
     }
 )
 
@@ -363,10 +415,25 @@ Write-Host "`nFree disk space on ${driveLetter}: $freeGB GB" -ForegroundColor Cy
 $choice = Read-Host "`nEnter choice(s) comma-separated (e.g. 4 or 2,4 or S) [Default: S]"
 if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "S" }
 
-$tokens = $choice.ToUpper().Split(',') | ForEach-Object { $_.Trim() }
-$selectedModels = if ($tokens -contains "S") { @() } else { $ModelCatalog | Where-Object { $_.Id -in $tokens } }
+$tokens = @($choice.ToUpper().Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($tokens -contains "S") {
+    if ($tokens.Count -ne 1) {
+        throw "Choose S by itself, or enter one or more model numbers."
+    }
+    $selectedModels = @()
+} else {
+    $invalidTokens = @($tokens | Where-Object { $_ -notin $ModelCatalog.Id })
+    if ($invalidTokens.Count -gt 0) {
+        throw "Unknown model choice(s): $($invalidTokens -join ', '). Choose from 1-$($ModelCatalog.Count), or S."
+    }
+    $selectedModels = @($ModelCatalog | Where-Object { $tokens -contains $_.Id })
+    if ($selectedModels.Count -eq 0) {
+        throw "No models were selected. Choose one or more model numbers, or S."
+    }
+}
 
 if ($selectedModels.Count -gt 0) {
+    Write-Host "Selected model(s): $($selectedModels.Name -join ', ')" -ForegroundColor Cyan
     $totalSize = ($selectedModels | Measure-Object -Property SizeGB -Sum).Sum
     if ($totalSize -gt ($freeGB - 5)) {
         Write-Warning "Selected models require ~${totalSize} GB, and drive ${driveLetter}: has ${freeGB} GB free."
@@ -379,6 +446,11 @@ if ($selectedModels.Count -gt 0) {
         foreach ($f in $m.Files) {
             $destPath = Join-Path $Dirs.Models $f.FileName
             Download-FileWithResume -Url $f.Url -OutFile $destPath
+            if (-not (Test-Path -LiteralPath $destPath -PathType Leaf) -or
+                (Get-Item -LiteralPath $destPath).Length -eq 0) {
+                throw "Download did not produce a non-empty model file: $destPath"
+            }
+            Write-Host "Verified: $destPath" -ForegroundColor DarkGreen
         }
     }
 }
@@ -390,8 +462,14 @@ Write-Step "Phase 3/3: Syncing config\presets.ini"
 
 if (Test-Path $PresetFile) {
     Copy-Item $PresetFile "$PresetFile.bak" -Force
-    $existingText = Get-Content $PresetFile -Raw
+    $existingBytes = [System.IO.File]::ReadAllBytes($PresetFile)
+    $hasUtf8Bom = $existingBytes.Length -ge 3 -and
+        $existingBytes[0] -eq 0xEF -and
+        $existingBytes[1] -eq 0xBB -and
+        $existingBytes[2] -eq 0xBF
+    $existingText = Get-Content $PresetFile -Raw -Encoding UTF8
 } else {
+    $hasUtf8Bom = $false
     $existingText = ""
 }
 
@@ -407,28 +485,33 @@ foreach ($m in $ModelCatalog) {
 
     $sectionPattern = "(?ms)^$([regex]::Escape($sectionHeader))\r?\n.*?(?=^\[|\z)"
     if ($existingText -match $sectionPattern) {
-        if ($UpdatePresets) {
-            $replacement = { param($match) return ($blockText + "`r`n") }
-            $existingText = [regex]::Replace($existingText, $sectionPattern, $replacement)
-            $changedCount++
-            Write-Host "Updated preset section: $sectionHeader" -ForegroundColor Yellow
-        }
+        Write-Host "Preserved existing preset section: $sectionHeader" -ForegroundColor DarkGray
     } else {
-        $existingText = $existingText.TrimEnd() + "`r`n`r`n" + $blockText
+        if ([string]::IsNullOrEmpty($existingText)) {
+            $existingText = $blockText
+        } else {
+            if (-not $existingText.EndsWith("`n")) { $existingText += "`r`n" }
+            if (-not $existingText.EndsWith("`n`n")) { $existingText += "`r`n" }
+            $existingText += $blockText
+        }
         $changedCount++
         Write-Host "Added preset section: $sectionHeader" -ForegroundColor Green
     }
 }
 
-if ($changedCount -gt 0 -or (-not (Test-Path $PresetFile))) {
-    $existingText.TrimStart() | Set-Content -Path $PresetFile -Encoding UTF8
+if ($changedCount -gt 0 -or $hasUtf8Bom -or (-not (Test-Path $PresetFile))) {
+    [System.IO.File]::WriteAllText(
+        $PresetFile,
+        $existingText,
+        [System.Text.UTF8Encoding]::new($false)
+    )
     if (Test-Path "$PresetFile.bak") {
         Write-Host "Saved: $PresetFile (backup saved to presets.ini.bak)" -ForegroundColor Green
     } else {
         Write-Host "Saved: $PresetFile" -ForegroundColor Green
     }
 } else {
-    Write-Host "No new sections needed; existing $PresetFile left untouched (pass -UpdatePresets to overwrite)." -ForegroundColor DarkGray
+    Write-Host "No new sections needed; existing $PresetFile left untouched." -ForegroundColor DarkGray
 }
 
 if (Test-Path $RocmScript) {
@@ -441,12 +524,13 @@ if (Test-Path $RocmScript) {
         if (-not [string]::IsNullOrWhiteSpace($GpuTarget)) {
             $launchArgs.GpuTarget = $GpuTarget
         }
-        if ($HasRocmBuild) {
-            & $RocmScript @launchArgs -SkipBuild
-        } else {
-            & $RocmScript @launchArgs
+        if ($UpdateBuild) {
+            $launchArgs.UpdateBuild = $true
+        } elseif ($HasRocmBuildState) {
+            $launchArgs.SkipBuild = $true
         }
+        & $RocmScript @launchArgs
     }
 } else {
-    Write-Host "`nDone. Run .\llama-rocm.ps1 -SkipBuild to start the server." -ForegroundColor Yellow
+    Write-Host "`nDone. Run .\llama-rocm.ps1 to start the server; use -UpdateBuild only to rebuild." -ForegroundColor Yellow
 }

@@ -1,17 +1,20 @@
 <#
 .SYNOPSIS
-    Installs ROCm 10.2.0 + PyTorch wheels for the selected GFX target (if needed),
-    builds llama.cpp with HIP for that target, and launches llama-server.
+    Prepares the ROCm environment, builds llama.cpp when needed or explicitly requested,
+    and launches llama-server.
 
 .USAGE
     First run (create venv + install wheels + clone + build + start server):
         .\llama-rocm.ps1
 
-    Subsequent server launches (skip wheel install & build):
+    Subsequent launches reuse the existing build automatically. To be explicit:
         .\llama-rocm.ps1 -SkipBuild
 
-    Force reinstall/verify wheels and rebuild latest llama.cpp:
-        .\llama-rocm.ps1 -InstallWheels -UpdateRepo
+    Rebuild the existing checkout; add -UpdateRepo to pull before building:
+        .\llama-rocm.ps1 -UpdateBuild
+        .\llama-rocm.ps1 -UpdateBuild -UpdateRepo
+
+    If presets.ini contains multiple model sections, choose one at server startup.
 #>
 
 [CmdletBinding()]
@@ -26,6 +29,7 @@ param(
     # === WORKFLOW TOGGLES ===
     [switch]$InstallWheels,
     [switch]$SkipBuild,
+    [switch]$UpdateBuild,
     [switch]$UpdateRepo,
     [switch]$CleanBuild,
     [switch]$ListDevicesOnly
@@ -51,6 +55,33 @@ if (-not $PSBoundParameters.ContainsKey("PresetsFile")) {
 
 $RepoDir  = Join-Path $BaseDir "src"
 $BuildDir = Join-Path $BaseDir "build-rocm"
+$ServerExePaths = @(
+    (Join-Path $BuildDir "bin\llama-server.exe"),
+    (Join-Path $BuildDir "bin\Release\llama-server.exe")
+)
+
+if ($SkipBuild -and $UpdateBuild) {
+    throw "Use either -SkipBuild or -UpdateBuild, not both."
+}
+if ($UpdateRepo -and -not $UpdateBuild) {
+    throw "-UpdateRepo requires -UpdateBuild so the updated source is rebuilt."
+}
+if ($CleanBuild -and -not $UpdateBuild) {
+    throw "-CleanBuild requires -UpdateBuild to avoid deleting an existing build accidentally."
+}
+
+$ExistingServerExe = @($ServerExePaths | Where-Object { Test-Path $_ } | Select-Object -First 1)
+$BuildStateExists = Test-Path $BuildDir
+if ($SkipBuild -and $ExistingServerExe.Count -eq 0) {
+    throw "-SkipBuild was requested, but no existing llama-server.exe was found under $BuildDir."
+}
+if (-not $SkipBuild -and -not $UpdateBuild -and $BuildStateExists) {
+    if ($ExistingServerExe.Count -eq 0) {
+        throw "Build state exists at $BuildDir but llama-server.exe is missing. It was preserved; pass -UpdateBuild to rebuild."
+    }
+    $SkipBuild = $true
+    Write-Host "Existing build detected; reusing it. Pass -UpdateBuild to rebuild." -ForegroundColor DarkCyan
+}
 
 function Get-InstalledGpuTarget {
     param([string]$VenvDir, [string]$BuildRoot, [string[]]$ValidTargets)
@@ -90,7 +121,7 @@ function Get-InstalledGpuTarget {
 $SavedTarget = Get-InstalledGpuTarget -VenvDir $VenvPath -BuildRoot $BuildDir -ValidTargets $SupportedGpuTargets
 
 if ([string]::IsNullOrWhiteSpace($GpuTarget)) {
-    if ($SkipBuild -and -not [string]::IsNullOrWhiteSpace($SavedTarget)) {
+    if (($SkipBuild -or $UpdateBuild) -and -not [string]::IsNullOrWhiteSpace($SavedTarget)) {
         $GpuTarget = $SavedTarget
     } else {
         Write-Host "Supported GFX targets from the AMD ROCm wheel repository:" -ForegroundColor Cyan
@@ -226,6 +257,92 @@ function Initialize-RocmWheelEnv {
     }
 }
 
+function Get-ServerPresetSelection {
+    param([Parameter(Mandatory)][string]$PresetPath)
+
+    $contents = Get-Content -LiteralPath $PresetPath -Raw -Encoding UTF8
+    $headers = [regex]::Matches(
+        $contents,
+        '(?m)^[ \t]*\[(?<name>[^\]\r\n]+)\][ \t]*(?:[;#][^\r\n]*)?\r?$'
+    )
+    $sections = @(
+        for ($i = 0; $i -lt $headers.Count; $i++) {
+            $start = $headers[$i].Index
+            $end = if ($i + 1 -lt $headers.Count) { $headers[$i + 1].Index } else { $contents.Length }
+            $sectionText = $contents.Substring($start, $end - $start)
+            [PSCustomObject]@{
+                Name = $headers[$i].Groups["name"].Value.Trim()
+                Text = $sectionText
+            }
+        }
+    )
+    $modelSections = @($sections | Where-Object { $_.Name -ne "*" })
+
+    if ($modelSections.Count -le 1) {
+        return [PSCustomObject]@{
+            PresetsFile  = $PresetPath
+            ModelName    = if ($modelSections.Count -eq 1) { $modelSections[0].Name } else { $null }
+            TemporaryFile = $null
+        }
+    }
+
+    Write-Host "`nChoose Model to Launch" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $modelSections.Count; $i++) {
+        $modelValue = [regex]::Match(
+            $modelSections[$i].Text,
+            '(?im)^\s*(?:model|hf-repo)\s*=\s*(.+?)\s*$'
+        ).Groups[1].Value
+        $description = if ($modelValue) { " ($modelValue)" } else { "" }
+        Write-Host ("  [{0}] {1}{2}" -f ($i + 1), $modelSections[$i].Name, $description)
+    }
+
+    $selectedIndex = 0
+    while ($selectedIndex -lt 1 -or $selectedIndex -gt $modelSections.Count) {
+        $choice = Read-Host "Select model number, or Q to cancel"
+        if ($choice -match '^[Qq]$') {
+            throw "Model selection cancelled."
+        }
+        if (-not [int]::TryParse($choice, [ref]$selectedIndex) -or
+            $selectedIndex -lt 1 -or $selectedIndex -gt $modelSections.Count) {
+            $selectedIndex = 0
+            Write-Warning "Enter a number from 1 to $($modelSections.Count), or Q to cancel."
+        }
+    }
+
+    $selectedModel = $modelSections[$selectedIndex - 1]
+    $selectedText = [System.Text.StringBuilder]::new()
+    $firstHeader = if ($headers.Count -gt 0) { $headers[0].Index } else { $contents.Length }
+    if ($firstHeader -gt 0) {
+        [void]$selectedText.Append($contents.Substring(0, $firstHeader))
+    }
+
+    $sectionsToWrite = @($sections | Where-Object { $_.Name -eq "*" }) + @($selectedModel)
+    foreach ($section in $sectionsToWrite) {
+        if ($selectedText.Length -gt 0) {
+            $currentText = $selectedText.ToString()
+            if (-not $currentText.EndsWith("`n") -and -not $currentText.EndsWith("`r")) {
+                [void]$selectedText.Append("`r`n")
+            }
+        }
+        [void]$selectedText.Append($section.Text)
+    }
+
+    $temporaryFile = Join-Path ([System.IO.Path]::GetTempPath()) (
+        "llama-rocm-presets-$PID-$([guid]::NewGuid().ToString('N')).ini"
+    )
+    [System.IO.File]::WriteAllText(
+        $temporaryFile,
+        $selectedText.ToString(),
+        [System.Text.UTF8Encoding]::new($false)
+    )
+
+    return [PSCustomObject]@{
+        PresetsFile   = $temporaryFile
+        ModelName     = $selectedModel.Name
+        TemporaryFile = $temporaryFile
+    }
+}
+
 # --- Main Flow ---
 Ensure-RocmVenvAndWheels
 $rocm = Initialize-RocmWheelEnv
@@ -276,15 +393,12 @@ if (-not $SkipBuild) {
 }
 
 # Stabilizes Windows HIP execution (particularly on RDNA2 / gfx1030)
-$env:GGML_CUDA_DISABLE_GRAPHS = "1"
+# $env:GGML_CUDA_DISABLE_GRAPHS = "1" Commented out for perf test.
 
-$ServerExe = @(
-    (Join-Path $BuildDir "bin\llama-server.exe"),
-    (Join-Path $BuildDir "bin\Release\llama-server.exe")
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$ServerExe = $ServerExePaths | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if (-not $ServerExe) {
-    throw "llama-server.exe not found under $BuildDir\bin. Run without -SkipBuild first."
+    throw "llama-server.exe not found under $BuildDir\bin. Run without -SkipBuild to build initially, or use -UpdateBuild to rebuild."
 }
 
 Write-Host "`nDetected devices ($ServerExe):" -ForegroundColor Cyan
@@ -298,11 +412,22 @@ if (-not (Test-Path $PresetsFile)) {
     throw "presets.ini not found at: $PresetsFile"
 }
 
-Write-Host "`nStarting llama-server (ROCm $GpuTarget) with presets: $PresetsFile" -ForegroundColor Green
-Write-Host "Tip: If an older build lacks moe-cache-fit, run .\llama-rocm.ps1 -UpdateRepo or swap to static moe-cache-mib / n-cpu-moe." -ForegroundColor Yellow
+$presetSelection = Get-ServerPresetSelection -PresetPath $PresetsFile
+$serverPresetsFile = $presetSelection.PresetsFile
+if ($presetSelection.ModelName) {
+    Write-Host "Selected model preset: $($presetSelection.ModelName)" -ForegroundColor Cyan
+}
+Write-Host "`nStarting llama-server (ROCm $GpuTarget) with presets: $serverPresetsFile" -ForegroundColor Green
+Write-Host "Tip: If an older build lacks moe-cache-fit, run .\llama-rocm.ps1 -UpdateBuild -UpdateRepo or swap to static moe-cache-mib / n-cpu-moe." -ForegroundColor Yellow
 
-& $ServerExe `
-    --models-preset $PresetsFile `
-    --models-max 1 `
-    --host $ListenHost `
-    --port $Port
+try {
+    & $ServerExe `
+        --models-preset $serverPresetsFile `
+        --models-max 1 `
+        --host $ListenHost `
+        --port $Port
+} finally {
+    if ($presetSelection.TemporaryFile -and (Test-Path $presetSelection.TemporaryFile)) {
+        Remove-Item -LiteralPath $presetSelection.TemporaryFile -Force
+    }
+}
