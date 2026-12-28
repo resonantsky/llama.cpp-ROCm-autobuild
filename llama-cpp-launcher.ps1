@@ -85,9 +85,9 @@ Write-Host "ROCm script : $(if (Test-Path $RocmScript) { $RocmScript } else { 'M
 Write-Host "ROCm binary : $(if ($HasRocmBuild) { 'Built (build-rocm\bin\llama-server.exe)' } elseif ($HasRocmBuildState) { 'Build directory exists; preserved unless -UpdateBuild is passed' } else { 'Not built yet (llama-rocm.ps1 will build on first launch)' })"
 
 # ==============================================================================
-# PHASE 2: MODEL CATALOG & DOWNLOAD (RX 6800 gfx1030 16GB ROCm + 128GB RAM)
+# PHASE 2: MODEL CATALOG & DOWNLOAD
 # ==============================================================================
-Write-Step "Phase 2/3: Choose Models to Download (RX 6800 16GB ROCm + 128GB RAM)"
+Write-Step "Phase 2/3: Choose Models to Download"
 
 $ModelCatalog = @(
     [PSCustomObject]@{
