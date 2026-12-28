@@ -95,7 +95,6 @@ $ModelCatalog = @(
         Name        = "Qwen4-35B-A3B Uncensored (AD-Q4_K_M + mmproj)"
         PresetId    = "qwen4-35b-a3b-uncensored"
         SizeGB      = 39.5
-        Tier        = "Daily driver | 3B active + embedded MTP + GPU vision"
         Files       = @(
             @{ FileName = "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"; Url = "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf" }
             @{ FileName = "mmproj-Qwen4-35B-A3B-F16.gguf";           Url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-F16.gguf" }
@@ -154,7 +153,6 @@ $ModelCatalog = @(
         Name        = "Gemma-4-26B-A4B-IT QAT (UD-Q4_K_XL + MTP + mmproj)"
         PresetId    = "gemma-4-26b-a4b-qat"
         SizeGB      = 15.8
-        Tier        = "Fastest all-rounder | Fits nearly all in 16GB VRAM + MTP + GPU vision"
         Files       = @(
             @{ FileName = "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"; Url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf" }
             @{ FileName = "mtp-gemma-4-26B-A4B-it.gguf";            Url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf" }
@@ -207,7 +205,6 @@ $ModelCatalog = @(
         Name        = "Qwen3.6-35B-A3B MTP (UD-Q4_K_XL)"
         PresetId    = "qwen3.6-35b-a3b-mtp"
         SizeGB      = 22.4
-        Tier        = "Lighter Qwen4 sibling (~13GB smaller, no n-gram table) + embedded MTP"
         Files       = @(
             @{ FileName = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"; Url = "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf" }
         )
@@ -256,7 +253,6 @@ $ModelCatalog = @(
         Name        = "Nemotron-Labs-Cascade-3-30B-A3B (imatrix Q4_K_M)"
         PresetId    = "nemotron-cascade-3-30b-a3b"
         SizeGB      = 19.7
-        Tier        = "Mamba-2 + MoE (3.5B active) | Majority fits in 16GB gfx1030 VRAM + tiny KV"
         Files       = @(
             @{ FileName = "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf"; Url = "https://huggingface.co/AesSedai/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf" }
         )
@@ -306,7 +302,6 @@ $ModelCatalog = @(
         Name        = "Muse-Glimmer-1.5-30B Uncensored (INT4-Q4_K, text-only)"
         PresetId    = "muse-glimmer-1.5-30b-uncensored"
         SizeGB      = 17.0 # Approx ~17 GB for 28B Q4_K (exact bytes unconfirmed via /tree/main)
-        Tier        = "Dense 28B abliterated | Auto-fit max layers in 16GB VRAM + RAM spill + tiny SWA KV"
         Files       = @(
             # SHA-256: 24ae7b3e9eee2b13932d996ede469c20011618a8e29ca7e631757fc34ea0c3e7
             @{ FileName = "Muse-Glimmer-1.5-30B-INT4-Q4_K-uncensored.gguf"; Url = "https://huggingface.co/joaoalvarenga/Muse-Glimmer-1.5-30B-GGUF-uncensored/resolve/main/Muse-Glimmer-1.5-30B-INT4-Q4_K-uncensored.gguf" }
@@ -357,7 +352,6 @@ $ModelCatalog = @(
         Name        = "Qwen2.5-Coder-3B-Instruct (FP16, web dev)"
         PresetId    = "qwen2.5-coder-3b-f16"
         SizeGB      = 6.2
-        Tier        = "Dense 3B F16 | Fits 100% in 16GB gfx1030 VRAM + 32K F16 KV (~7.5GB total)"
         Files       = @(
             # Verify the exact case-sensitive remote filename on Hugging Face if downloading via curl
             # (Qwen's official GGUF repo uses lowercase *-fp16.gguf; local file saves as *-F16.gguf)
@@ -397,6 +391,52 @@ $ModelCatalog = @(
             "sleep-idle-seconds = 600",
             "log-colors = on"
         )
+    },
+    [PSCustomObject]@{
+        Id          = "7"
+        Name        = "Qwen3.5-9B (Q8_0 + F16 mmproj)"
+        PresetId    = "qwen3.5-9b-q8-0"
+        SizeGB      = 10.5
+        Files       = @(
+            @{ FileName = "Qwen3.5-9B-Q8_0.gguf"; Url = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q8_0.gguf" }
+            @{ FileName = "mmproj-Qwen3.5-9B-F16.gguf"; Url = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-F16.gguf" }
+        )
+        PresetBlock = @(
+            "[qwen3.5-9b-q8-0]",
+            "model = $(Join-Path $Dirs.Models 'Qwen3.5-9B-Q8_0.gguf')",
+            "mmproj = $(Join-Path $Dirs.Models 'mmproj-Qwen3.5-9B-F16.gguf')",
+            "jinja = true",
+            "fit = on",
+            "fit-target = 1536",
+            "n-gpu-layers = 99",
+            "mmproj-offload = on",
+            "load-mode = none",
+            "lazy-mode = off",
+            "threads = 8",
+            "threads-batch = 12",
+            "cpu-mask = 0x5555",
+            "cpu-strict = 1",
+            "cpu-mask-batch = 0x55555555",
+            "cpu-strict-batch = 0",
+            "flash-attn = on",
+            "ctx-size = 65536",
+            "parallel = 1",
+            "cache-type-k = f16",
+            "cache-type-v = f16",
+            "batch-size = 2048",
+            "ubatch-size = 2048",
+            "temp = 0.7",
+            "top-p = 0.8",
+            "top-k = 20",
+            "min-p = 0.0",
+            "reasoning = on",
+            "reasoning-preserve = true",
+            "cache-ram = 32768",
+            "ctx-checkpoints = 96",
+            "checkpoint-min-step = 2048",
+            "sleep-idle-seconds = 600",
+            "log-colors = on"
+        )
     }
 )
 
@@ -404,7 +444,7 @@ Write-Host ""
 foreach ($m in $ModelCatalog) {
     $primaryFile = Join-Path $Dirs.Models $m.Files[0].FileName
     $status = if (Test-Path $primaryFile) { "[Installed]" } else { "           " }
-    Write-Host ("  [{0}] {1} {2,-48} ({3,4} GB) - {4}" -f $m.Id, $status, $m.Name, $m.SizeGB, $m.Tier) -ForegroundColor White
+    Write-Host ("  [{0}] {1} {2,-48} ({3,4} GB)" -f $m.Id, $status, $m.Name, $m.SizeGB) -ForegroundColor White
 }
 Write-Host "  [S] Skip downloads (sync presets.ini only for models already in $($Dirs.Models))" -ForegroundColor DarkYellow
 
