@@ -249,7 +249,7 @@ $ModelCatalog = @(
         )
     },
     [PSCustomObject]@{
-        Id          = "4"
+        Id          = "5"
         Name        = "Nemotron-Labs-Cascade-3-30B-A3B (imatrix Q4_K_M)"
         PresetId    = "nemotron-cascade-3-30b-a3b"
         SizeGB      = 19.7
@@ -298,8 +298,8 @@ $ModelCatalog = @(
         )
     },
     [PSCustomObject]@{
-        Id          = "5"
-        Name        = "Muse-Glimmer-1.5-30B Uncensored (INT4-Q4_K, text-only)"
+        Id          = "7"
+        Name        = "Muse-Glimmer-1.5-30B Uncensored (INT4-Q4_K)"
         PresetId    = "muse-glimmer-1.5-30b-uncensored"
         SizeGB      = 17.0 # Approx ~17 GB for 28B Q4_K (exact bytes unconfirmed via /tree/main)
         Files       = @(
@@ -349,7 +349,7 @@ $ModelCatalog = @(
     },
     [PSCustomObject]@{
         Id          = "6"
-        Name        = "Qwen2.5-Coder-3B-Instruct (FP16, web dev)"
+        Name        = "Qwen2.5-Coder-3B-Instruct (FP16)"
         PresetId    = "qwen2.5-coder-3b-f16"
         SizeGB      = 6.2
         Files       = @(
@@ -393,7 +393,7 @@ $ModelCatalog = @(
         )
     },
     [PSCustomObject]@{
-        Id          = "7"
+        Id          = "4"
         Name        = "Qwen3.5-9B (Q8_0 + F16 mmproj)"
         PresetId    = "qwen3.5-9b-q8-0"
         SizeGB      = 10.5
@@ -440,12 +440,25 @@ $ModelCatalog = @(
     }
 )
 
+$ModelCatalog = @($ModelCatalog | Sort-Object { [int]$_.Id })
+
 Write-Host ""
+$numberWidth = [Math]::Max(2, "$($ModelCatalog.Count)".Length)
+$statusWidth = 9
+$modelNameWidth = ($ModelCatalog | ForEach-Object { $_.Name.Length } | Measure-Object -Maximum).Maximum
+$sizeWidth = 8
+$tableBorder = "+-{0}-+-{1}-+-{2}-+-{3}-+" -f ('-' * $numberWidth), ('-' * $statusWidth), ('-' * $modelNameWidth), ('-' * $sizeWidth)
+$tableRowFormat = "| {0,-$numberWidth} | {1,-$statusWidth} | {2,-$modelNameWidth} | {3,$sizeWidth} |"
+Write-Host $tableBorder -ForegroundColor DarkCyan
+Write-Host ($tableRowFormat -f "#", "Status", "Model", "Size") -ForegroundColor Cyan
+Write-Host $tableBorder -ForegroundColor DarkCyan
 foreach ($m in $ModelCatalog) {
     $primaryFile = Join-Path $Dirs.Models $m.Files[0].FileName
-    $status = if (Test-Path $primaryFile) { "[Installed]" } else { "           " }
-    Write-Host ("  [{0}] {1} {2,-48} ({3,4} GB)" -f $m.Id, $status, $m.Name, $m.SizeGB) -ForegroundColor White
+    $status = if (Test-Path $primaryFile) { "Installed" } else { "Available" }
+    $size = "{0:0.0} GB" -f $m.SizeGB
+    Write-Host ($tableRowFormat -f $m.Id, $status, $m.Name, $size) -ForegroundColor White
 }
+Write-Host $tableBorder -ForegroundColor DarkCyan
 Write-Host "  [S] Skip downloads (sync presets.ini only for models already in $($Dirs.Models))" -ForegroundColor DarkYellow
 
 $driveLetter = (Split-Path $Dirs.Models -Qualifier).TrimEnd(':')
